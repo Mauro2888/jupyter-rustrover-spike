@@ -8,9 +8,9 @@ import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.content.ContentFactory
 import com.intellij.util.ui.JBUI
+import dev.jupyterspike.infrastructure.kernel.PythonInterpreterResolver
 import dev.jupyterspike.kernel.ExecutionEvent
 import dev.jupyterspike.kernel.KernelClient
-import dev.jupyterspike.kernel.PythonInterpreterResolver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob

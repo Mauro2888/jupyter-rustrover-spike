@@ -27,6 +27,23 @@ dependencies {
         testFramework(TestFrameworkType.JUnit5)
     }
 
+    // jupyter-infrastructure (PR 3): ConnectionInfo/MessageCodec/
+    // PythonInterpreterResolver moved there. dev.jupyterspike.kernel.
+    // KernelClient (this module) still imports them directly for now --
+    // it's being replaced by JupyterKernelGateway later in this same PR,
+    // at which point this whole dev.jupyterspike.kernel package, and the
+    // explicit jeromq/serialization deps below, go away.
+    implementation(project(":jupyter-infrastructure")) {
+        // kotlinx-coroutines-core is supplied by the IntelliJ Platform at
+        // runtime. jupyter-infrastructure declares its own real dependency
+        // on it (it must build/test standalone, outside the IDE); without
+        // this exclude, that copy would also get bundled into this plugin's
+        // distribution alongside the platform's own -- a classloader
+        // conflict, the same category of problem the kotlinx-serialization-
+        // json comment below already warns about.
+        exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-core")
+    }
+
     // ZeroMQ transport for the Jupyter wire protocol. Pure Java, no native deps.
     implementation("org.zeromq:jeromq:0.6.0")
 

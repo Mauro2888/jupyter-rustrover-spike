@@ -1,4 +1,4 @@
-package dev.jupyterspike.kernel
+package dev.jupyterspike.infrastructure.kernel
 
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.Json

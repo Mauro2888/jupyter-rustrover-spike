@@ -1,5 +1,6 @@
 package dev.jupyterspike.kernel
 
+import dev.jupyterspike.infrastructure.kernel.PythonInterpreterResolver
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout

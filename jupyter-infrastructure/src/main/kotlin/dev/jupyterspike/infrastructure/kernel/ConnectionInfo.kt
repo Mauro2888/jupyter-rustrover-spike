@@ -1,4 +1,4 @@
-package dev.jupyterspike.kernel
+package dev.jupyterspike.infrastructure.kernel
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -13,8 +13,8 @@ import java.util.UUID
  * The Jupyter connection file. The kernel reads this on startup to learn which
  * ports to bind and which key to sign messages with.
  *
- * Deliberately a DTO, not a domain type -- in the real plugin this lives in
- * jupyter-infrastructure and never leaks upward.
+ * Deliberately a DTO, not a domain type -- infrastructure-only, never leaks
+ * upward into jupyter-application or jupyter-domain.
  */
 @Serializable
 data class ConnectionInfo(

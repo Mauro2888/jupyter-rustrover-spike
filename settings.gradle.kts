@@ -16,3 +16,8 @@ include(":jupyter-domain")
 // jupyter-application (PR 2): depends only on jupyter-domain, same zero
 // IntelliJ Platform / Swing rule.
 include(":jupyter-application")
+
+// jupyter-infrastructure (PR 3): depends on jupyter-application, can use real
+// infrastructure libraries (ZMQ, kotlinx-serialization) but still zero
+// IntelliJ Platform / Swing -- it must build and test standalone too.
+include(":jupyter-infrastructure")

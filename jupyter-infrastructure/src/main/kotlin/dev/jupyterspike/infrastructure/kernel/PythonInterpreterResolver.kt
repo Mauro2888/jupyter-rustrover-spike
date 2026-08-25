@@ -1,4 +1,4 @@
-package dev.jupyterspike.kernel
+package dev.jupyterspike.infrastructure.kernel
 
 import java.io.File
 import java.nio.file.Files

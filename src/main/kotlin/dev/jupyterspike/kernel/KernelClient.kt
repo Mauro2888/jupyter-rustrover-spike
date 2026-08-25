@@ -2,6 +2,8 @@ package dev.jupyterspike.kernel
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.diagnostic.logger
+import dev.jupyterspike.infrastructure.kernel.ConnectionInfo
+import dev.jupyterspike.infrastructure.kernel.MessageCodec
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
