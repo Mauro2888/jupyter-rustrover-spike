@@ -39,6 +39,19 @@ import java.util.concurrent.Executors
  * [Session.ioDispatcher]). Violating this produces nondeterministic
  * corruption that looks like a protocol bug.
  *
+ * control has its OWN dedicated thread ([Session.controlDispatcher]),
+ * separate from shell/iopub: execute() parks the ioDispatcher thread for the
+ * whole duration of a running cell in a blocking, non-suspending poll loop,
+ * so interrupt() must not queue behind it or an infinite-loop cell could
+ * never be interrupted (see the fix for the "Interrupt button does nothing"
+ * bug). shell and iopub still share one thread -- fine today because only
+ * one cell executes at a time per session, so shell is used serially anyway.
+ * If/when concurrent cell execution per session is added, shell will need
+ * the same treatment (its own thread, or a non-blocking queue drained
+ * between polls) to avoid a queued execute_request starving behind another
+ * cell's poll loop -- same starvation shape as the interrupt bug, just on a
+ * different socket.
+ *
  * Not an IntelliJ Platform Disposable -- this module has zero IntelliJ
  * Platform dependency. Callers that need Disposer integration wrap [close] in
  * their own Disposable, same as they'd wrap any other plain resource.
@@ -60,6 +73,8 @@ class JupyterKernelGateway(
         val codec: MessageCodec,
         val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher,
         val ioExecutor: java.util.concurrent.ExecutorService,
+        val controlDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+        val controlExecutor: java.util.concurrent.ExecutorService,
     )
 
     private val sessions = ConcurrentHashMap<KernelId, Session>()
@@ -74,6 +89,19 @@ class JupyterKernelGateway(
         }
         val ioDispatcher = ioExecutor.asCoroutineDispatcher()
 
+        // Control gets its own thread, separate from shell/iopub: execute()
+        // parks the ioDispatcher thread for the entire duration of a running
+        // cell (a blocking poll loop with no suspension points), so an
+        // interrupt_request queued onto that same dispatcher would never run
+        // until the cell finished on its own -- exactly the case (an
+        // infinite loop) interrupt exists to handle. ZMQ only requires each
+        // individual socket stay confined to one thread, not that every
+        // socket in a session share it.
+        val controlExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "jupyter-zmq-control-${spec.name}").apply { isDaemon = true }
+        }
+        val controlDispatcher = controlExecutor.asCoroutineDispatcher()
+
         val session = withContext(ioDispatcher) {
             val iopub = context.createSocket(SocketType.SUB).apply {
                 subscribe(ByteArray(0))
@@ -83,14 +111,20 @@ class JupyterKernelGateway(
                 identity = UUID.randomUUID().toString().toByteArray()
                 connect(info.address(info.shellPort))
             }
-            val control = context.createSocket(SocketType.DEALER).apply {
-                identity = UUID.randomUUID().toString().toByteArray()
-                connect(info.address(info.controlPort))
+
+            val control = withContext(controlDispatcher) {
+                context.createSocket(SocketType.DEALER).apply {
+                    identity = UUID.randomUUID().toString().toByteArray()
+                    connect(info.address(info.controlPort))
+                }
             }
 
             val process = launchProcess(spec, connectionFile)
 
-            val newSession = Session(process, context, shell, iopub, control, codec, ioDispatcher, ioExecutor)
+            val newSession = Session(
+                process, context, shell, iopub, control, codec,
+                ioDispatcher, ioExecutor, controlDispatcher, controlExecutor,
+            )
 
             // Readiness handshake: kernel_info_request/reply on shell, a
             // direct DEALER-ROUTER exchange. Unlike waiting on iopub (a
@@ -209,7 +243,7 @@ class JupyterKernelGateway(
 
     override suspend fun interrupt(id: KernelId) {
         val session = sessions[id] ?: throw IllegalArgumentException("no such kernel: $id")
-        withContext(session.ioDispatcher) {
+        withContext(session.controlDispatcher) {
             val frames = session.codec.encode("interrupt_request", JsonObject(emptyMap()))
             frames.forEachIndexed { i, f ->
                 session.control.send(f, if (i == frames.lastIndex) 0 else ZMQ.SNDMORE)
@@ -225,6 +259,7 @@ class JupyterKernelGateway(
             runCatching { session.context.close() }
         }
         session.ioExecutor.shutdownNow()
+        session.controlExecutor.shutdownNow()
     }
 
     /**
@@ -329,6 +364,7 @@ class JupyterKernelGateway(
                 runCatching { session.process.waitFor() }
                 runCatching { session.context.close() }
                 session.ioExecutor.shutdownNow()
+                session.controlExecutor.shutdownNow()
             }
         }
     }

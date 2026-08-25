@@ -4,6 +4,8 @@ import dev.jupyterspike.application.kernel.ExecuteRequest
 import dev.jupyterspike.application.kernel.KernelId
 import dev.jupyterspike.application.kernel.KernelMessage
 import dev.jupyterspike.application.kernel.KernelSpec
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -87,6 +89,41 @@ class JupyterKernelGatewayIntegrationTest {
 
         val error = runCatching { runBlocking { gateway.interrupt(id) } }.exceptionOrNull()
         assertTrue(error is IllegalArgumentException) { "expected interrupt on a closed session to fail, got $error" }
+    }
+
+    @Test
+    fun `interrupt stops a busy-looping cell`() {
+        resolvePython()
+        val gateway = JupyterKernelGateway(projectBasePath = System.getProperty("user.dir"))
+        try {
+            runBlocking {
+                val id = withTimeout(START_TIMEOUT_MS) {
+                    gateway.start(KernelSpec(name = "python3"))
+                }
+
+                withTimeout(EXECUTE_TIMEOUT_MS) {
+                    val events = async {
+                        gateway.execute(id, ExecuteRequest(code = "while True:\n    1 + 1\n")).toList()
+                    }
+
+                    // Give the shell/iopub thread time to actually be parked
+                    // inside the running-cell poll loop before interrupting --
+                    // this is the exact condition (control queued behind a
+                    // busy shell/iopub dispatcher) that hid the original bug.
+                    delay(500)
+                    gateway.interrupt(id)
+
+                    val result = events.await()
+                    val interrupted = result.filterIsInstance<KernelMessage.KernelError>()
+                        .any { it.name == "KeyboardInterrupt" }
+                    assertTrue(interrupted) {
+                        "expected a KeyboardInterrupt KernelError among $result"
+                    }
+                }
+            }
+        } finally {
+            gateway.close()
+        }
     }
 
     private companion object {
