@@ -23,7 +23,18 @@ sealed interface NotebookIntent {
      */
     data object ExecuteAll : NotebookIntent
     data class SelectCell(val cellId: CellId) : NotebookIntent
+
+    /**
+     * Pure in-memory edit -- mutates [NotebookUiState.notebook] and sets
+     * [NotebookUiState.isDirty], nothing else. Deliberately does NOT go
+     * through [dev.jupyterspike.application.usecase.UpdateCellSource] (that
+     * use case round-trips through the repository -- load, mutate, save --
+     * which would mean a VFS write on every debounced keystroke; see
+     * [NotebookController.handleUpdateSource]). Persisting -- an explicit
+     * Save step -- is a separate follow-up, not part of this change.
+     */
     data class UpdateSource(val cellId: CellId, val source: Source) : NotebookIntent
+
     data object Interrupt : NotebookIntent
     data class StartKernel(val spec: KernelSpec) : NotebookIntent
 }

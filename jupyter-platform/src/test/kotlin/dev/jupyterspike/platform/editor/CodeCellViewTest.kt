@@ -9,8 +9,10 @@ import dev.jupyterspike.domain.CellMetadata
 import dev.jupyterspike.domain.CodeCell
 import dev.jupyterspike.domain.Source
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Output-area link handling only (see CodeCellView's doc comment for why the
@@ -35,6 +37,24 @@ class CodeCellViewTest {
             block(view)
         } finally {
             Disposer.dispose(view)
+        }
+    }
+
+    private fun withEditableView(
+        debounceMs: Int = TEST_DEBOUNCE_MS,
+        initialSource: String = "1 + 1",
+        onSourceChanged: (CellId, String) -> Unit,
+        block: (CodeCellView) -> Unit,
+    ) {
+        val cell = CodeCell(id = CellId("c1"), metadata = CellMetadata(), source = Source(initialSource))
+        lateinit var view: CodeCellView
+        ApplicationManager.getApplication().invokeAndWait {
+            view = CodeCellView(project, cell, onRun = {}, onSourceChanged = onSourceChanged, debounceMs = debounceMs)
+        }
+        try {
+            block(view)
+        } finally {
+            ApplicationManager.getApplication().invokeAndWait { Disposer.dispose(view) }
         }
     }
 
@@ -73,5 +93,100 @@ class CodeCellViewTest {
 
         assertEquals("first second http://example.com", view.outputText)
         assertEquals(listOf("http://example.com"), view.linkedUrls())
+    }
+
+    @Test
+    fun `editing the source eventually calls onSourceChanged with the full text`() {
+        val calls = CopyOnWriteArrayList<Pair<CellId, String>>()
+        withEditableView(initialSource = "", onSourceChanged = { cellId, text -> calls += cellId to text }) { view ->
+            ApplicationManager.getApplication().invokeAndWait {
+                "1+1".forEach { view.typeForTest(it) }
+            }
+
+            waitUntil(timeoutMs = 2_000) { calls.isNotEmpty() }
+
+            assertEquals(listOf(CellId("c1") to "1+1"), calls)
+        }
+    }
+
+    @Test
+    fun `N rapid keystrokes produce exactly one onSourceChanged call, not N -- the debounce`() {
+        val calls = CopyOnWriteArrayList<Pair<CellId, String>>()
+        withEditableView(initialSource = "", onSourceChanged = { cellId, text -> calls += cellId to text }) { view ->
+            ApplicationManager.getApplication().invokeAndWait {
+                // All within the same debounce window -- each keystroke
+                // restarts the timer, so nothing should fire until this loop
+                // is done and the window has actually elapsed.
+                "print('hello world')".forEach { view.typeForTest(it) }
+            }
+            assertTrue(calls.isEmpty()) { "expected no dispatch yet, mid-burst: $calls" }
+
+            waitUntil(timeoutMs = 2_000) { calls.isNotEmpty() }
+            // Give a second debounce window's worth of margin to catch a
+            // regression that fires more than once (e.g. per keystroke).
+            Thread.sleep((TEST_DEBOUNCE_MS * 3).toLong())
+
+            assertEquals(1, calls.size) { "expected exactly one dispatch for the whole burst, got: $calls" }
+            assertEquals("print('hello world')", calls.single().second)
+        }
+    }
+
+    @Test
+    fun `setSource does not trigger onSourceChanged -- the recursion guard`() {
+        val calls = CopyOnWriteArrayList<Pair<CellId, String>>()
+        withEditableView(initialSource = "old", onSourceChanged = { cellId, text -> calls += cellId to text }) { view ->
+            ApplicationManager.getApplication().invokeAndWait {
+                view.setSource("reloaded from disk")
+            }
+
+            assertEquals("reloaded from disk", view.currentSource)
+            // Long enough that a real (buggy) dispatch would have fired.
+            Thread.sleep((TEST_DEBOUNCE_MS * 3).toLong())
+            assertTrue(calls.isEmpty()) { "setSource must never trigger onSourceChanged, got: $calls" }
+        }
+    }
+
+    @Test
+    fun `setSource with identical text is a no-op`() {
+        val calls = CopyOnWriteArrayList<Pair<CellId, String>>()
+        withEditableView(initialSource = "same", onSourceChanged = { cellId, text -> calls += cellId to text }) { view ->
+            ApplicationManager.getApplication().invokeAndWait {
+                view.setSource("same")
+            }
+
+            assertEquals("same", view.currentSource)
+        }
+    }
+
+    @Test
+    fun `disposing with an in-flight debounce timer does not fire onSourceChanged afterwards`() {
+        val calls = CopyOnWriteArrayList<Pair<CellId, String>>()
+        val cell = CodeCell(id = CellId("c1"), metadata = CellMetadata(), source = Source(""))
+        lateinit var view: CodeCellView
+        ApplicationManager.getApplication().invokeAndWait {
+            view = CodeCellView(
+                project,
+                cell,
+                onRun = {},
+                onSourceChanged = { cellId, text -> calls += cellId to text },
+                debounceMs = TEST_DEBOUNCE_MS,
+            )
+            view.typeForTest('x')
+        }
+
+        ApplicationManager.getApplication().invokeAndWait { Disposer.dispose(view) }
+
+        Thread.sleep((TEST_DEBOUNCE_MS * 3).toLong())
+        assertFalse(calls.isNotEmpty()) { "expected no post-dispose dispatch, got: $calls" }
+    }
+
+    private fun waitUntil(timeoutMs: Long, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        assertTrue(condition()) { "condition not met within ${timeoutMs}ms" }
+    }
+
+    private companion object {
+        const val TEST_DEBOUNCE_MS = 100
     }
 }

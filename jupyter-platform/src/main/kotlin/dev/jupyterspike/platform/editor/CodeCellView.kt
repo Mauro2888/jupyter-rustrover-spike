@@ -3,8 +3,11 @@ package dev.jupyterspike.platform.editor
 import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.editor.event.DocumentEvent
+import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
 import com.intellij.ui.JBColor
@@ -22,6 +25,7 @@ import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JEditorPane
 import javax.swing.JPanel
+import javax.swing.Timer
 import javax.swing.event.HyperlinkEvent
 import javax.swing.text.html.HTML
 import javax.swing.text.html.HTMLDocument
@@ -39,11 +43,32 @@ import javax.swing.text.html.HTMLDocument
  * kernelspec/language_info metadata is future work, not needed until a
  * non-Python kernel shows up.
  *
- * [onRun] is a plain callback, not a NotebookController reference -- this
- * view has zero knowledge of the controller (jupyter-application), MVI
- * intents, or the kernel. The wiring (JupyterFileEditor) decides what "Run"
- * means; this class only reports that the button was clicked, for the same
- * cellId it was built with.
+ * [onRun]/[onSourceChanged] are plain callbacks, not a NotebookController
+ * reference -- this view has zero knowledge of the controller
+ * (jupyter-application), MVI intents, or the kernel. The wiring
+ * (JupyterFileEditor) decides what "Run"/an edit means; this class only
+ * reports that the button was clicked, or that the source settled after an
+ * edit, for the same cellId it was built with.
+ *
+ * EDITING: the native Editor is created editable (`isViewer = false`) --
+ * [onSourceChanged] fires [DEBOUNCE_MS] after the user stops typing, not on
+ * every keystroke: JupyterFileEditor forwards it into
+ * `NotebookIntent.UpdateSource`, and dispatching that on every keystroke
+ * would mean re-diffing/re-marking-dirty the whole notebook state at
+ * keystroke rate for no benefit (the value only ever needs to be current by
+ * the time something reads it -- Save, or another cell's Run). Debounce
+ * over flush-on-focus-loss because a user can trigger Run/Run All/Interrupt
+ * via toolbar buttons without ever leaving the Editor's focus -- flushing
+ * only on focus-loss would let a click on Run race ahead of the edit still
+ * sitting in this cell's Editor.
+ *
+ * [setSource] is the other direction -- a programmatic overwrite (the
+ * external-file-changed-on-disk reload, see JupyterFileEditor) that must
+ * NOT loop back through [onSourceChanged]: it sets [suppressDocumentEvents]
+ * before mutating the Document and clears it after, so this view's own
+ * DocumentListener ignores the change it just caused itself. This is the
+ * platform-layer half of the recursion guard; the other half is
+ * NotebookController.handleUpdateSource's no-op-if-unchanged check.
  *
  * The output area below the editor is MINIMAL and EXPLICITLY TEMPORARY --
  * plain accumulated text for Stream/Result/Error, no formatting investment.
@@ -57,9 +82,11 @@ import javax.swing.text.html.HTMLDocument
  * registers this with Disposer, never releases the editor itself.
  */
 class CodeCellView(
-    project: Project,
+    private val project: Project,
     cell: CodeCell,
     private val onRun: (CellId) -> Unit,
+    private val onSourceChanged: (CellId, String) -> Unit = { _, _ -> },
+    private val debounceMs: Int = DEBOUNCE_MS,
 ) : Disposable {
 
     val cellId: CellId = cell.id
@@ -68,6 +95,26 @@ class CodeCellView(
         val document = factory.createDocument(cell.source.text)
         val fileType = FileTypeManager.getInstance().getFileTypeByExtension(LANGUAGE_EXTENSION)
         factory.createEditor(document, project, fileType, /* isViewer = */ false)
+    }
+
+    // Set around setSource()'s own Document mutation so this listener
+    // ignores the change it caused itself -- see the class doc comment.
+    private var suppressDocumentEvents = false
+
+    // Restarted (not accumulated) on every keystroke -- fires onSourceChanged
+    // exactly once, [debounceMs] after the last edit, however many
+    // keystrokes happened in between. isRepeats = false: this is a one-shot
+    // "settled" signal, not a recurring poll.
+    private val debounceTimer = Timer(debounceMs) { onSourceChanged(cellId, editor.document.text) }.apply {
+        isRepeats = false
+    }
+
+    init {
+        editor.document.addDocumentListener(object : DocumentListener {
+            override fun documentChanged(event: DocumentEvent) {
+                if (!suppressDocumentEvents) debounceTimer.restart()
+            }
+        })
     }
 
     private val statusLabel = JBLabel("")
@@ -119,6 +166,50 @@ class CodeCellView(
         editor.component.border = if (running) RUNNING_BORDER else null
     }
 
+    /**
+     * Programmatic overwrite of the cell's source -- the external-reload path
+     * (see the class doc comment), never called for a normal user edit.
+     * No-ops if [text] already matches the Document (both to avoid a
+     * pointless write-action and, more importantly, so the recursion guard
+     * doesn't even need to rely on [suppressDocumentEvents] for the common
+     * "nothing actually changed" case). Must be called on Dispatchers.EDT.
+     */
+    fun setSource(text: String) {
+        if (editor.document.text == text) return
+        suppressDocumentEvents = true
+        try {
+            // A plain runWriteAction is not enough here -- verified the hard
+            // way: DocumentImpl.insertString/setText both assert they're
+            // running inside a command (DocumentImpl.assertInsideCommand),
+            // and throw IncorrectOperationException otherwise. Only
+            // WriteCommandAction opens that command; runWriteAction alone
+            // just holds the write lock.
+            WriteCommandAction.runWriteCommandAction(project) {
+                editor.document.setText(text)
+            }
+        } finally {
+            suppressDocumentEvents = false
+        }
+    }
+
+    /** Test-only: the Editor's live text, without exposing the Editor itself. */
+    internal val currentSource: String get() = editor.document.text
+
+    /**
+     * Test-only: simulates a real user keystroke -- one Document mutation,
+     * one DocumentListener callback, one debounce-timer restart -- as
+     * opposed to [setSource], which is a single programmatic overwrite that
+     * deliberately does NOT go through the debounce/onSourceChanged path at
+     * all. A test asserting "N keystrokes, not N dispatches" needs N actual
+     * DocumentEvents, which is what this produces. Must be called on
+     * Dispatchers.EDT.
+     */
+    internal fun typeForTest(char: Char) {
+        WriteCommandAction.runWriteCommandAction(project) {
+            editor.document.insertString(editor.document.textLength, char.toString())
+        }
+    }
+
     /** Must be called on Dispatchers.EDT -- touches Swing components. */
     fun appendOutput(text: String) {
         rawOutput.append(text)
@@ -167,6 +258,12 @@ class CodeCellView(
     // So this is correct from either thread, not just a defensive nicety --
     // see JupyterFileEditorProviderTest for a test exercising both.
     override fun dispose() {
+        // Stop first: javax.swing.Timer callbacks are posted to the EDT event
+        // queue, not synchronous with restart()/stop() -- without this, a
+        // pending debounce fire could still land after this view (and the
+        // cellId it closes over) is gone, calling onSourceChanged for a
+        // cell whose CodeCellView no longer exists.
+        debounceTimer.stop()
         ApplicationManager.getApplication().invokeAndWait {
             EditorFactory.getInstance().releaseEditor(editor)
         }
@@ -214,6 +311,7 @@ class CodeCellView(
     private companion object {
         const val LANGUAGE_EXTENSION = "py"
         const val OUTPUT_HEIGHT = 80
+        const val DEBOUNCE_MS = 400
         val RUNNING_BORDER = BorderFactory.createLineBorder(JBColor.ORANGE, 2)
         val URL_PATTERN = Regex("""https?://[^\s<>"']+""")
     }

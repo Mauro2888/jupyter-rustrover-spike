@@ -1,5 +1,6 @@
 package dev.jupyterspike.platform.editor
 
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.testFramework.junit5.TestApplication
@@ -13,6 +14,7 @@ import dev.jupyterspike.application.kernel.KernelMessage
 import dev.jupyterspike.application.kernel.KernelSpec
 import dev.jupyterspike.application.usecase.LoadNotebook
 import dev.jupyterspike.domain.CellId
+import dev.jupyterspike.domain.CodeCell
 import dev.jupyterspike.infrastructure.kernel.JupyterKernelGateway
 import dev.jupyterspike.infrastructure.kernel.PythonInterpreterResolver
 import dev.jupyterspike.platform.repository.IntellijNotebookRepository
@@ -125,6 +127,25 @@ class JupyterFileEditorControllerWiringTest {
          "nbformat_minor": 5
         }
     """.trimIndent()
+
+    @Test
+    fun `editing a cell's source updates the controller's notebook state`() {
+        val gateway = FakeKernelGateway()
+        val editor = editorFor(gateway, json = codeCellJson("1 + 1"))
+        try {
+            waitForLoad(editor)
+            val view = checkNotNull(editor.notebookPanel?.codeCellViews?.get(CELL_ID))
+            val controller = checkNotNull(editor.controller)
+
+            ApplicationManager.getApplication().invokeAndWait { "0".forEach { view.typeForTest(it) } }
+
+            waitUntil(timeoutMs = 2_000) {
+                (controller.state.value.notebook.cells.single { it.id == CELL_ID } as CodeCell).source.text == "1 + 10"
+            }
+        } finally {
+            Disposer.dispose(editor)
+        }
+    }
 
     @Test
     fun `running a real kernel through the full wiring produces output`() {

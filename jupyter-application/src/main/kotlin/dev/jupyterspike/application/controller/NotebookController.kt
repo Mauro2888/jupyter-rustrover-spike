@@ -7,11 +7,14 @@ import dev.jupyterspike.application.kernel.KernelId
 import dev.jupyterspike.application.usecase.ExecuteCell as ExecuteCellUseCase
 import dev.jupyterspike.application.usecase.InterruptKernel
 import dev.jupyterspike.application.usecase.StartKernel as StartKernelUseCase
-import dev.jupyterspike.application.usecase.UpdateCellSource
+import dev.jupyterspike.domain.Cell
 import dev.jupyterspike.domain.CellId
 import dev.jupyterspike.domain.CodeCell
+import dev.jupyterspike.domain.MarkdownCell
 import dev.jupyterspike.domain.Notebook
 import dev.jupyterspike.domain.NotebookRepository
+import dev.jupyterspike.domain.RawCell
+import dev.jupyterspike.domain.Source
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -61,7 +64,6 @@ class NotebookController(
     private val executeCell = ExecuteCellUseCase(kernelGateway)
     private val startKernel = StartKernelUseCase(kernelGateway)
     private val interruptKernel = InterruptKernel(kernelGateway)
-    private val updateCellSource = UpdateCellSource(notebookRepository)
 
     private val _state = MutableStateFlow(
         NotebookUiState(
@@ -103,7 +105,7 @@ class NotebookController(
                 _state.update { it.copy(selectedCell = intent.cellId) }
 
             is NotebookIntent.UpdateSource ->
-                scope.launch { handleUpdateSource(intent) }
+                handleUpdateSource(intent)
 
             is NotebookIntent.ExecuteCell ->
                 scope.launch { executeOneCell(intent.cellId) }
@@ -123,15 +125,37 @@ class NotebookController(
         scope.coroutineContext.job.cancelAndJoin()
     }
 
-    private suspend fun handleUpdateSource(intent: NotebookIntent.UpdateSource) {
-        // UpdateCellSource round-trips through the repository (load, mutate,
-        // save) rather than mutating `_state.value.notebook` in place -- it's
-        // the existing PR 2 use case, reused as-is per this PR's scope. A
-        // debounced/explicit save policy instead of one persist per intent is
-        // a UI-layer concern (see JupyterFileEditor's save-strategy notes),
-        // not this controller's job.
-        val updated = updateCellSource(_state.value.notebook.id, intent.cellId, intent.source)
+    /**
+     * Pure state mutation, no repository call -- edits live only in
+     * [NotebookUiState.notebook] until an explicit persist step (a
+     * follow-up, not part of this change) -- see [NotebookIntent.UpdateSource].
+     * Synchronous like [NotebookIntent.SelectCell], not `scope.launch`, for
+     * the same reason: nothing here suspends.
+     *
+     * The no-op guard (skip entirely if [Source] is unchanged) matters for
+     * more than performance: a future reload-from-disk path (a native
+     * [dev.jupyterspike.platform.editor.CodeCellView] pushing its own current
+     * text back through this same intent, e.g. after a programmatic
+     * overwrite) would otherwise dispatch UpdateSource with the exact text
+     * that's already here, and this is what makes that a true no-op instead
+     * of a pointless (or, once state tracks more than just `notebook`,
+     * actively wrong) state update.
+     */
+    private fun handleUpdateSource(intent: NotebookIntent.UpdateSource) {
+        val current = _state.value.notebook
+        val cell = current.cells.find { it.id == intent.cellId } ?: return
+        if (cell.source == intent.source) return
+
+        val updated = current.copy(
+            cells = current.cells.map { c -> if (c.id == intent.cellId) c.withSource(intent.source) else c },
+        )
         _state.update { it.copy(notebook = updated) }
+    }
+
+    private fun Cell.withSource(source: Source): Cell = when (this) {
+        is CodeCell -> copy(source = source)
+        is MarkdownCell -> copy(source = source)
+        is RawCell -> copy(source = source)
     }
 
     /**

@@ -10,7 +10,6 @@ import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
-import com.intellij.util.ui.JBUI
 import dev.jupyterspike.application.controller.KernelUiState
 import dev.jupyterspike.application.controller.NotebookController
 import dev.jupyterspike.application.controller.NotebookIntent
@@ -22,6 +21,7 @@ import dev.jupyterspike.application.usecase.LoadNotebook
 import dev.jupyterspike.application.usecase.ShutdownKernel
 import dev.jupyterspike.domain.CellId
 import dev.jupyterspike.domain.NotebookId
+import dev.jupyterspike.domain.Source
 import dev.jupyterspike.platform.repository.IntellijNotebookRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,8 +34,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.BorderLayout
-import java.io.Closeable
 import java.beans.PropertyChangeListener
+import java.io.Closeable
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
@@ -51,10 +51,14 @@ import javax.swing.JPanel
  *
  * It never touches [VirtualFile] itself; loading goes through [loadNotebook]
  * (jupyter-application) -> [IntellijNotebookRepository] -- see PR 4's "Do
- * not make the UI directly mutate VirtualFile", still true: nothing here
- * writes to [file] or calls SaveNotebook (dispatch(UpdateSource) isn't
- * wired to any UI action yet either -- cell editing -> controller is a
- * separate follow-up, out of scope for this wiring).
+ * not make the UI directly mutate VirtualFile", still true here.
+ *
+ * EDITING (closes part of the gap left by PR 5, which built the native
+ * Editors but left them unused for editing): a [CodeCellView]'s edits flow
+ * to `NotebookIntent.UpdateSource` (debounced, see [CodeCellView]), which
+ * mutates [NotebookController]'s in-memory state. Persisting that edit (a
+ * dirty flag, an explicit Save) is a separate follow-up, not part of this
+ * change -- nothing here writes to [file] yet.
  *
  * Lazy kernel start: [kernelGateway] is real (JupyterKernelGateway,
  * constructed by [JupyterFileEditorProvider]), so starting it costs a real
@@ -136,7 +140,12 @@ class JupyterFileEditor(
             val newController = NotebookController(notebook, kernelGateway, IntellijNotebookRepository())
 
             withContext(Dispatchers.EDT) {
-                val panel = NotebookEditorPanel(project, notebook, onRunCell = ::runCell)
+                val panel = NotebookEditorPanel(
+                    project,
+                    notebook,
+                    onRunCell = ::runCell,
+                    onSourceChanged = { cellId, text -> controller?.dispatch(NotebookIntent.UpdateSource(cellId, Source(text))) },
+                )
                 Disposer.register(this@JupyterFileEditor, panel)
                 notebookPanel = panel
                 controller = newController
@@ -217,12 +226,14 @@ class JupyterFileEditor(
     override fun getState(level: FileEditorStateLevel): FileEditorState = FileEditorState.INSTANCE
     override fun setState(state: FileEditorState) {}
 
+    // Not yet true even after an edit -- there is no dirty flag/Save wired up
+    // yet, that's a separate follow-up. isModified() must become real before
+    // that follow-up ships, otherwise the IDE would let a tab with unsaved
+    // in-memory edits close without warning.
     override fun isModified(): Boolean = false
     override fun isValid(): Boolean = file.isValid
 
-    // No edit ever changes isModified()/isValid() yet (no save wiring), so
-    // there is never an event to fire -- no listener bookkeeping needed
-    // until saving lands.
+    // No event to fire yet either -- see isModified()'s comment.
     override fun addPropertyChangeListener(listener: PropertyChangeListener) {}
     override fun removePropertyChangeListener(listener: PropertyChangeListener) {}
 

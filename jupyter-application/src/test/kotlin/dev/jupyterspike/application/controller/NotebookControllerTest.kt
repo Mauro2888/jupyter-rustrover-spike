@@ -60,15 +60,45 @@ class NotebookControllerTest {
     }
 
     @Test
-    fun `UpdateSource updates only the targeted cell`() = runBlocking {
+    fun `UpdateSource updates only the targeted cell, in memory, without touching the repository`() {
         val notebook = notebookWith(codeCell(cellA, "old-a"), codeCell(cellB, "old-b"))
         val repository = FakeNotebookRepository(seed = listOf(notebook))
         val controller = NotebookController(notebook, FakeKernelGateway(), repository)
 
         controller.dispatch(NotebookIntent.UpdateSource(cellB, Source("new-b")))
 
-        val state = controller.awaitState { (it.notebook.cellSource(cellB)) == "new-b" }
+        // Synchronous, like SelectCell -- no await needed, and the point of
+        // this test: UpdateSource must never touch the repository (that
+        // would be a VFS write on every debounced keystroke, see
+        // NotebookController.handleUpdateSource's doc comment). Persisting
+        // is an explicit, separate step -- a follow-up, not part of this
+        // change.
+        val state = controller.state.value
+        assertEquals("new-b", state.notebook.cellSource(cellB))
         assertEquals("old-a", state.notebook.cellSource(cellA))
+        assertTrue(repository.saveCalls.isEmpty()) { "UpdateSource must not persist" }
+    }
+
+    @Test
+    fun `UpdateSource with the cell's current source is a no-op`() {
+        val notebook = notebookWith(codeCell(cellA, "same"))
+        val repository = FakeNotebookRepository(seed = listOf(notebook))
+        val controller = NotebookController(notebook, FakeKernelGateway(), repository)
+        val stateBefore = controller.state.value
+
+        controller.dispatch(NotebookIntent.UpdateSource(cellA, Source("same")))
+
+        // Reference equality, not just structural: a genuine no-op must never
+        // even call _state.update{} -- MutableStateFlow.update{} always
+        // installs the block's return value, even if it's structurally
+        // equal to the old one (StateFlow's conflation only affects whether
+        // *collectors* observe the emission, not whether a fresh instance
+        // replaces .value). Asserting identity is what actually proves
+        // handleUpdateSource returned before calling update{}.
+        assertTrue(stateBefore === controller.state.value) {
+            "expected the state instance to be untouched by a no-op UpdateSource"
+        }
+        assertTrue(repository.saveCalls.isEmpty())
     }
 
     @Test

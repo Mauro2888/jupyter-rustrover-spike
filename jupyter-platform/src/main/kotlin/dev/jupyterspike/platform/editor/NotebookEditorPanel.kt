@@ -35,17 +35,23 @@ import javax.swing.JPanel
  * Must be built on Dispatchers.EDT (Editor/Document creation is UI-thread
  * work).
  *
- * [onRunCell] is threaded straight through to every [CodeCellView]'s Run
- * button -- this panel doesn't interpret it, JupyterFileEditor does (that's
- * where the NotebookController lives). [codeCellViews] lets the caller push
- * execution state (running indicator, output text) back onto the right cell
- * by [CellId] without this panel needing to know anything about
- * NotebookController/StateFlow itself.
+ * [onRunCell]/[onSourceChanged] are threaded straight through to every
+ * [CodeCellView]'s Run button/debounced edit callback -- this panel doesn't
+ * interpret either, JupyterFileEditor does (that's where the
+ * NotebookController lives). [codeCellViews] lets the caller push execution
+ * state (running indicator, output text) and reload-from-disk text back onto
+ * the right cell by [CellId] without this panel needing to know anything
+ * about NotebookController/StateFlow itself.
+ *
+ * EDITING SCOPE: only [CodeCell] source is editable this PR --
+ * [MarkdownCellView] (markdown/raw) stays plain text, per this PR's explicit
+ * scope (editing those isn't wired up here).
  */
 class NotebookEditorPanel(
     project: Project,
     notebook: Notebook,
     onRunCell: (CellId) -> Unit,
+    onSourceChanged: (CellId, String) -> Unit = { _, _ -> },
 ) : JPanel(), Disposable {
 
     val preferredFocusedComponent: JComponent?
@@ -60,7 +66,7 @@ class NotebookEditorPanel(
         notebook.cells.forEach { cell ->
             val cellComponent: JComponent = when (cell) {
                 is CodeCell -> {
-                    val view = CodeCellView(project, cell, onRun = onRunCell)
+                    val view = CodeCellView(project, cell, onRun = onRunCell, onSourceChanged = onSourceChanged)
                     Disposer.register(this, view)
                     views[cell.id] = view
                     view.component
