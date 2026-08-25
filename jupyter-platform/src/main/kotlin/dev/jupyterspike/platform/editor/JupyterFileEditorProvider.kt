@@ -10,11 +10,11 @@ import dev.jupyterspike.application.usecase.LoadNotebook
 import dev.jupyterspike.platform.repository.IntellijNotebookRepository
 
 /**
- * Registers the placeholder .ipynb editor (porting plan, PR 4). Accepts only
- * `.ipynb`, and [FileEditorPolicy.HIDE_DEFAULT_EDITOR] so the acceptance
- * criterion "unsupported files use normal editor" holds trivially -- accept()
- * is the only gate, everything else keeps using IntelliJ's default text
- * editor.
+ * Registers the .ipynb editor (porting plan, PR 4, with native code cell
+ * editors added in PR 5). Accepts only `.ipynb`, and
+ * [FileEditorPolicy.HIDE_DEFAULT_EDITOR] so the acceptance criterion
+ * "unsupported files use normal editor" holds trivially -- accept() is the
+ * only gate, everything else keeps using IntelliJ's default text editor.
  */
 class JupyterFileEditorProvider : FileEditorProvider, DumbAware {
 
@@ -22,7 +22,7 @@ class JupyterFileEditorProvider : FileEditorProvider, DumbAware {
         !file.isDirectory && file.extension?.equals(EXTENSION, ignoreCase = true) == true
 
     override fun createEditor(project: Project, file: VirtualFile): FileEditor =
-        JupyterFileEditor(file, LoadNotebook(IntellijNotebookRepository()))
+        JupyterFileEditor(project, file, LoadNotebook(IntellijNotebookRepository()))
 
     override fun getEditorTypeId(): String = "dev.jupyterspike.notebook.editor"
 
