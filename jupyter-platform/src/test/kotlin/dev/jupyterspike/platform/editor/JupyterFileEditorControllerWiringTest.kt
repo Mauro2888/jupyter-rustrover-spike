@@ -1,0 +1,227 @@
+package dev.jupyterspike.platform.editor
+
+import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.testFramework.junit5.TestApplication
+import com.intellij.testFramework.junit5.fixture.projectFixture
+import com.intellij.testFramework.junit5.fixture.tempPathFixture
+import dev.jupyterspike.application.controller.KernelUiState
+import dev.jupyterspike.application.kernel.ExecuteRequest
+import dev.jupyterspike.application.kernel.KernelGateway
+import dev.jupyterspike.application.kernel.KernelId
+import dev.jupyterspike.application.kernel.KernelMessage
+import dev.jupyterspike.application.kernel.KernelSpec
+import dev.jupyterspike.application.usecase.LoadNotebook
+import dev.jupyterspike.domain.CellId
+import dev.jupyterspike.infrastructure.kernel.JupyterKernelGateway
+import dev.jupyterspike.infrastructure.kernel.PythonInterpreterResolver
+import dev.jupyterspike.platform.repository.IntellijNotebookRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.nio.file.Path
+
+/**
+ * The PR 5/PR 6/PR 3 wiring: this is not a numbered plan PR itself, it's
+ * what connects native cell editors, NotebookController, and a real kernel
+ * gateway for the first time. See JupyterFileEditor's doc comment.
+ */
+@TestApplication
+class JupyterFileEditorControllerWiringTest {
+
+    private val project by projectFixture()
+    private val tempDir by tempPathFixture()
+
+    private fun writeNotebook(json: String): com.intellij.openapi.vfs.VirtualFile {
+        val path = tempDir.resolve("notebook.ipynb")
+        Files.writeString(path, json)
+        return LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path)!!
+    }
+
+    private fun editorFor(gateway: KernelGateway, json: String = ONE_CODE_CELL_JSON): JupyterFileEditor =
+        JupyterFileEditor(project, writeNotebook(json), LoadNotebook(IntellijNotebookRepository()), gateway)
+
+    private fun waitForLoad(editor: JupyterFileEditor) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (editor.notebookPanel == null && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        checkNotNull(editor.notebookPanel) { "notebook never finished loading" }
+    }
+
+    @Test
+    fun `opening a notebook does not start the kernel`() {
+        val gateway = FakeKernelGateway()
+        val editor = editorFor(gateway)
+        try {
+            waitForLoad(editor)
+            assertTrue(gateway.startCalls.isEmpty()) { "opening the file must not eagerly start a kernel" }
+        } finally {
+            Disposer.dispose(editor)
+        }
+    }
+
+    @Test
+    fun `ExecuteCell shows the running indicator and clears it on Completed`() {
+        val gateway = ControllableKernelGateway()
+        val editor = editorFor(gateway)
+        try {
+            waitForLoad(editor)
+            val controller = checkNotNull(editor.controller)
+
+            editor.runCell(CELL_ID)
+            runBlocking { withTimeout(5_000) { controller.state.first { CELL_ID in it.executingCells } } }
+
+            val view = checkNotNull(editor.notebookPanel?.codeCellViews?.get(CELL_ID))
+            waitUntil { view.isRunning }
+
+            gateway.release("1 + 1")
+            runBlocking { withTimeout(5_000) { controller.state.first { CELL_ID !in it.executingCells } } }
+            waitUntil { !view.isRunning }
+        } finally {
+            Disposer.dispose(editor)
+        }
+    }
+
+    @Test
+    fun `running a real kernel through the full wiring produces output`() {
+        val python = resolvePython()
+        val gateway = JupyterKernelGateway(projectBasePath = tempDir.toString())
+        val editor = editorFor(gateway, json = codeCellJson("1 + 1"))
+        try {
+            waitForLoad(editor)
+            editor.runCell(CELL_ID)
+
+            val view = checkNotNull(editor.notebookPanel?.codeCellViews?.get(CELL_ID))
+            waitUntil(timeoutMs = 20_000) { "2" in view.outputText }
+            assertTrue("2" in view.outputText) { "expected \"2\" in output, got: ${view.outputText}" }
+        } finally {
+            Disposer.dispose(editor)
+        }
+    }
+
+    @Test
+    fun `disposing mid-execution does not throw and does not orphan the kernel process`() {
+        resolvePython()
+        val gateway = JupyterKernelGateway(projectBasePath = tempDir.toString())
+        val editor = editorFor(gateway, json = codeCellJson("import time\ntime.sleep(5)"))
+
+        waitForLoad(editor)
+        editor.runCell(CELL_ID)
+
+        val controller = checkNotNull(editor.controller)
+        val kernelId = runBlocking {
+            withTimeout(20_000) {
+                controller.state.first { CELL_ID in it.executingCells }
+            }
+        }.let { state ->
+            (state.kernelState as? KernelUiState.Busy)?.kernelId
+                ?: (state.kernelState as? KernelUiState.Ready)?.kernelId
+        }
+        checkNotNull(kernelId) { "expected a kernel id once the cell is executing" }
+
+        // The real assertion: no exception escapes dispose() even though an
+        // execute is genuinely still running against a real process.
+        Disposer.dispose(editor)
+
+        // Concrete proof the kernel is actually gone, not just "dispose
+        // didn't throw" -- same idiom as JupyterKernelGatewayIntegrationTest
+        // (jupyter-infrastructure): interrupt on a torn-down session fails
+        // with "no such kernel", which only happens once the session is
+        // truly gone, not merely orphaned in the background.
+        val deadline = System.currentTimeMillis() + 10_000
+        var lastError: Throwable? = null
+        while (System.currentTimeMillis() < deadline) {
+            lastError = runCatching { runBlocking { gateway.interrupt(kernelId) } }.exceptionOrNull()
+            if (lastError is IllegalArgumentException) break
+            Thread.sleep(100)
+        }
+        assertTrue(lastError is IllegalArgumentException) {
+            "expected the kernel session to be gone after dispose, got: $lastError"
+        }
+    }
+
+    private fun waitUntil(timeoutMs: Long = 5_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        assertTrue(condition()) { "condition not met within ${timeoutMs}ms" }
+    }
+
+    private fun resolvePython(): Path {
+        val python = PythonInterpreterResolver.resolve(tempDir.toString())
+        assumeTrue(python != null, "No Python interpreter found -- skipping")
+        assumeTrue(PythonInterpreterResolver.hasIpykernel(python!!), "ipykernel not installed -- skipping")
+        return python
+    }
+
+    private fun codeCellJson(source: String) = """
+        {
+         "cells": [
+          { "cell_type": "code", "id": "${CELL_ID.value}", "metadata": {}, "source": ${source.toJsonString()}, "outputs": [] }
+         ],
+         "metadata": {},
+         "nbformat": 4,
+         "nbformat_minor": 5
+        }
+    """.trimIndent()
+
+    private fun String.toJsonString(): String =
+        "\"" + replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""
+
+    private companion object {
+        val CELL_ID = CellId("c1")
+        val ONE_CODE_CELL_JSON = """
+            {
+             "cells": [
+              { "cell_type": "code", "id": "c1", "metadata": {}, "source": "1 + 1", "outputs": [] }
+             ],
+             "metadata": {},
+             "nbformat": 4,
+             "nbformat_minor": 5
+            }
+        """.trimIndent()
+    }
+
+    /** No process, no ZMQ -- deterministic Flow<KernelMessage> for wiring tests. Local copy of the jupyter-application test fake: cross-module test-sourceset sharing isn't set up for one small class. */
+    private class FakeKernelGateway(
+        private val messages: List<KernelMessage> = listOf(KernelMessage.Idle),
+    ) : KernelGateway {
+        val startCalls = mutableListOf<KernelSpec>()
+
+        override suspend fun start(spec: KernelSpec): KernelId {
+            startCalls += spec
+            return KernelId("fake-kernel")
+        }
+
+        override suspend fun interrupt(id: KernelId) {}
+        override suspend fun shutdown(id: KernelId) {}
+        override fun execute(id: KernelId, request: ExecuteRequest): Flow<KernelMessage> = flow {
+            messages.forEach { emit(it) }
+        }
+    }
+
+    /** Per-cell-source gates, same shape as the jupyter-application NotebookControllerTest fake. */
+    private class ControllableKernelGateway : KernelGateway {
+        private val gates = mutableMapOf<String, CompletableDeferred<Unit>>()
+
+        fun release(code: String) {
+            gateFor(code).complete(Unit)
+        }
+
+        private fun gateFor(code: String): CompletableDeferred<Unit> =
+            gates.getOrPut(code) { CompletableDeferred() }
+
+        override suspend fun start(spec: KernelSpec): KernelId = KernelId("fake-kernel")
+        override suspend fun interrupt(id: KernelId) {}
+        override suspend fun shutdown(id: KernelId) {}
+        override fun execute(id: KernelId, request: ExecuteRequest): Flow<KernelMessage> = flow {
+            gateFor(request.code).await()
+            emit(KernelMessage.Idle)
+        }
+    }
+}
