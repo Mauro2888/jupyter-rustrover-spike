@@ -103,6 +103,7 @@ class JupyterFileEditor(
     private var lastKnownKernelId: KernelId? = null
 
     private val kernelStateLabel = JBLabel("Kernel: ${KernelUiState.Idle.label()}")
+    private val runAllButton = JButton("Run All").apply { addActionListener { runAllCells() } }
     private val interruptButton = JButton("Interrupt").apply {
         addActionListener { controller?.dispatch(NotebookIntent.Interrupt) }
     }
@@ -115,6 +116,7 @@ class JupyterFileEditor(
         add(
             JPanel().apply {
                 add(kernelStateLabel)
+                add(runAllButton)
                 add(interruptButton)
             },
             BorderLayout.NORTH,
@@ -153,6 +155,14 @@ class JupyterFileEditor(
         scope.launch {
             ensureKernelStarted()
             controller?.dispatch(NotebookIntent.ExecuteCell(cellId))
+        }
+    }
+
+    /** Notebook-level Run All (next to Interrupt) -- see [NotebookIntent.ExecuteAll] for the stop-on-error/single-flight semantics; this method only does the same lazy-kernel-start dance [runCell] does before dispatching. */
+    internal fun runAllCells() {
+        scope.launch {
+            ensureKernelStarted()
+            controller?.dispatch(NotebookIntent.ExecuteAll)
         }
     }
 

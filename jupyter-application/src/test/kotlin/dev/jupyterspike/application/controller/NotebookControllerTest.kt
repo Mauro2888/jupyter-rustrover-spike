@@ -201,6 +201,92 @@ class NotebookControllerTest {
         assertTrue(controller.state.value.executingCells.isEmpty())
     }
 
+    @Test
+    fun `ExecuteAll runs every code cell in order, one at a time`() = runBlocking {
+        val gateway = ControllableKernelGateway()
+        val cellC = CellId("c")
+        val controller = readyController(
+            gateway,
+            notebookWith(codeCell(cellA, "code-a"), codeCell(cellB, "code-b"), codeCell(cellC, "code-c")),
+        )
+        val order = mutableListOf<CellId>()
+        val states = mutableListOf<Set<CellId>>()
+        val collector = launch {
+            controller.state.collect { states += it.executingCells }
+        }
+
+        controller.dispatch(NotebookIntent.ExecuteAll)
+
+        controller.awaitState { cellA in it.executingCells }
+        order += cellA
+        gateway.release("code-a")
+
+        controller.awaitState { cellB in it.executingCells }
+        order += cellB
+        gateway.release("code-b")
+
+        controller.awaitState { cellC in it.executingCells }
+        order += cellC
+        gateway.release("code-c")
+
+        controller.awaitState { it.executingCells.isEmpty() }
+        collector.cancel()
+
+        assertEquals(listOf(cellA, cellB, cellC), order)
+        // Never two cells executing at once during Run All.
+        assertTrue(states.all { it.size <= 1 }) { "expected at most one executing cell at a time, saw: $states" }
+    }
+
+    @Test
+    fun `ExecuteAll stops at the first cell that errors and does not run the rest`() = runBlocking {
+        val cellC = CellId("c")
+        // Per-source outcomes: cellA succeeds, cellB errors, cellC would
+        // succeed too -- so the only way to tell "stopped after cellB" from
+        // "ran everything" is whether cellC's execute request ever fires.
+        val gateway = ScriptedKernelGateway(
+            mapOf(
+                "1" to listOf(KernelMessage.Idle),
+                "1/0" to listOf(KernelMessage.KernelError("RuntimeError", "boom", emptyList())),
+                "3" to listOf(KernelMessage.Idle),
+            ),
+        )
+        val controller = readyController(
+            gateway,
+            notebookWith(codeCell(cellA, "1"), codeCell(cellB, "1/0"), codeCell(cellC, "3")),
+        )
+
+        controller.dispatch(NotebookIntent.ExecuteAll)
+
+        controller.awaitState { it.executingCells.isEmpty() }
+        assertEquals(listOf("1", "1/0"), gateway.executeCalls.map { it.second.code })
+    }
+
+    @Test
+    fun `Interrupt during ExecuteAll stops the whole sequence, not just the current cell`() = runBlocking {
+        val gateway = ControllableKernelGateway()
+        val cellC = CellId("c")
+        val controller = readyController(
+            gateway,
+            notebookWith(codeCell(cellA, "code-a"), codeCell(cellB, "code-b"), codeCell(cellC, "code-c")),
+        )
+
+        controller.dispatch(NotebookIntent.ExecuteAll)
+        controller.awaitState { cellA in it.executingCells }
+
+        controller.dispatch(NotebookIntent.Interrupt)
+
+        val finalState = controller.awaitState { it.executingCells.isEmpty() }
+        assertEquals(emptySet<CellId>(), finalState.executingCells)
+
+        // Give handleExecuteAll a chance to (wrongly) start cellB if
+        // Interrupt only cancelled the kernel-side execution instead of the
+        // sequence itself -- a real hang/stuck state is a stronger signal
+        // than a timing-window false negative here.
+        delay(200)
+        assertTrue(cellB !in controller.state.value.executingCells)
+        assertTrue(cellC !in controller.state.value.executingCells)
+    }
+
     private fun Notebook.cellSource(id: CellId): String =
         (cells.single { it.id == id } as CodeCell).source.text
 
@@ -237,6 +323,21 @@ class NotebookControllerTest {
         override fun execute(id: KernelId, request: ExecuteRequest): Flow<KernelMessage> = flow {
             gateFor(request.code).await()
             emit(KernelMessage.Idle)
+        }
+    }
+
+    /** Returns a different, fixed message list per cell source -- for tests where different cells must behave differently (e.g. one erroring, others not). */
+    private class ScriptedKernelGateway(
+        private val outcomes: Map<String, List<KernelMessage>>,
+    ) : KernelGateway {
+        val executeCalls = mutableListOf<Pair<KernelId, ExecuteRequest>>()
+
+        override suspend fun start(spec: KernelSpec): KernelId = FAKE_KERNEL_ID
+        override suspend fun interrupt(id: KernelId) {}
+        override suspend fun shutdown(id: KernelId) {}
+        override fun execute(id: KernelId, request: ExecuteRequest): Flow<KernelMessage> {
+            executeCalls += id to request
+            return flow { outcomes.getValue(request.code).forEach { emit(it) } }
         }
     }
 }

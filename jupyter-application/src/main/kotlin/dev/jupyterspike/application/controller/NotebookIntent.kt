@@ -12,6 +12,16 @@ import dev.jupyterspike.domain.Source
  */
 sealed interface NotebookIntent {
     data class ExecuteCell(val cellId: CellId) : NotebookIntent
+
+    /**
+     * Runs every [dev.jupyterspike.domain.CodeCell] in notebook order, one at
+     * a time, stopping at the first cell whose execution produces an
+     * [dev.jupyterspike.application.kernel.ExecutionEvent.Error] --
+     * `stop_on_error` semantics, matching what the gateway already sends to
+     * the kernel on a normal `execute_request`. See
+     * [NotebookController.handleExecuteAll].
+     */
+    data object ExecuteAll : NotebookIntent
     data class SelectCell(val cellId: CellId) : NotebookIntent
     data class UpdateSource(val cellId: CellId, val source: Source) : NotebookIntent
     data object Interrupt : NotebookIntent

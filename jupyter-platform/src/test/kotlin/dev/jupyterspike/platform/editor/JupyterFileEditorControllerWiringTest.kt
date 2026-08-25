@@ -89,6 +89,44 @@ class JupyterFileEditorControllerWiringTest {
     }
 
     @Test
+    fun `Run All executes every code cell in order through the full wiring`() {
+        val gateway = ControllableKernelGateway()
+        val cellB = CellId("c2")
+        val editor = editorFor(gateway, json = twoCodeCellsJson())
+        try {
+            waitForLoad(editor)
+            val controller = checkNotNull(editor.controller)
+
+            editor.runAllCells()
+
+            runBlocking { withTimeout(5_000) { controller.state.first { CELL_ID in it.executingCells } } }
+            assertTrue(cellB !in controller.state.value.executingCells) {
+                "expected only the first cell executing, got: ${controller.state.value.executingCells}"
+            }
+            gateway.release("1 + 1")
+
+            runBlocking { withTimeout(5_000) { controller.state.first { cellB in it.executingCells } } }
+            gateway.release("2 + 2")
+
+            runBlocking { withTimeout(5_000) { controller.state.first { it.executingCells.isEmpty() } } }
+        } finally {
+            Disposer.dispose(editor)
+        }
+    }
+
+    private fun twoCodeCellsJson() = """
+        {
+         "cells": [
+          { "cell_type": "code", "id": "${CELL_ID.value}", "metadata": {}, "source": "1 + 1", "outputs": [] },
+          { "cell_type": "code", "id": "c2", "metadata": {}, "source": "2 + 2", "outputs": [] }
+         ],
+         "metadata": {},
+         "nbformat": 4,
+         "nbformat_minor": 5
+        }
+    """.trimIndent()
+
+    @Test
     fun `running a real kernel through the full wiring produces output`() {
         val python = resolvePython()
         val gateway = JupyterKernelGateway(projectBasePath = tempDir.toString())
@@ -104,6 +142,50 @@ class JupyterFileEditorControllerWiringTest {
             Disposer.dispose(editor)
         }
     }
+
+    @Test
+    fun `Run All against a real kernel stops at the failing cell, third cell never runs`() {
+        resolvePython()
+        val gateway = JupyterKernelGateway(projectBasePath = tempDir.toString())
+        val cellB = CellId("c2")
+        val cellC = CellId("c3")
+        val editor = editorFor(gateway, json = threeCellsOneFailingJson())
+        try {
+            waitForLoad(editor)
+
+            editor.runAllCells()
+
+            val viewA = checkNotNull(editor.notebookPanel?.codeCellViews?.get(CELL_ID))
+            val viewB = checkNotNull(editor.notebookPanel?.codeCellViews?.get(cellB))
+            val viewC = checkNotNull(editor.notebookPanel?.codeCellViews?.get(cellC))
+
+            // cellB's error is the last output this sequence should ever
+            // produce -- waiting for it (rather than for
+            // executingCells/kernelState, which are also "idle" before the
+            // sequence has even started) is what makes this wait specific to
+            // "the sequence actually finished", not just "nothing is running
+            // yet".
+            waitUntil(timeoutMs = 20_000) { "ZeroDivisionError" in viewB.outputText }
+
+            assertTrue("2" in viewA.outputText) { "expected cellA to have run, output: ${viewA.outputText}" }
+            assertTrue(viewC.outputText.isEmpty()) { "expected cellC to never run, output: ${viewC.outputText}" }
+        } finally {
+            Disposer.dispose(editor)
+        }
+    }
+
+    private fun threeCellsOneFailingJson() = """
+        {
+         "cells": [
+          { "cell_type": "code", "id": "${CELL_ID.value}", "metadata": {}, "source": "1 + 1", "outputs": [] },
+          { "cell_type": "code", "id": "c2", "metadata": {}, "source": "1 / 0", "outputs": [] },
+          { "cell_type": "code", "id": "c3", "metadata": {}, "source": "3 + 3", "outputs": [] }
+         ],
+         "metadata": {},
+         "nbformat": 4,
+         "nbformat_minor": 5
+        }
+    """.trimIndent()
 
     @Test
     fun `disposing mid-execution does not throw and does not orphan the kernel process`() {

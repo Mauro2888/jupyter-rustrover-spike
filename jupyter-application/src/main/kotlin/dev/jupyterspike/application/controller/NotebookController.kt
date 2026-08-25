@@ -15,6 +15,7 @@ import dev.jupyterspike.domain.NotebookRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -81,11 +82,20 @@ class NotebookController(
     // controller reaching into IntelliJ Editor/Swing to render anything --
     // that would break the zero-platform-dependency rule this class exists
     // to satisfy. A side-channel SharedFlow of the same events already
-    // flowing through handleExecuteCell's collect is the smallest change
+    // flowing through executeOneCell's collect is the smallest change
     // that avoids both: the platform layer gets what it needs, this
     // controller's only IntelliJ-facing surface stays these two Flows.
     private val _events = MutableSharedFlow<Pair<CellId, ExecutionEvent>>(extraBufferCapacity = 64)
     val events: SharedFlow<Pair<CellId, ExecutionEvent>> = _events.asSharedFlow()
+
+    // Tracks the in-flight ExecuteAll coroutine (if any) so Interrupt can
+    // cancel the *sequence*, not just ask the kernel to interrupt whatever
+    // cell happens to be running -- otherwise Interrupt during Run All would
+    // stop the current cell and handleExecuteAll would go on to start the
+    // next one. Only ExecuteAll writes it; a lone ExecuteCell leaves it
+    // untouched, so Interrupt during a single-cell run is still just the
+    // kernel interrupt it always was.
+    private var runAllJob: Job? = null
 
     fun dispatch(intent: NotebookIntent) {
         when (intent) {
@@ -96,7 +106,10 @@ class NotebookController(
                 scope.launch { handleUpdateSource(intent) }
 
             is NotebookIntent.ExecuteCell ->
-                scope.launch { handleExecuteCell(intent) }
+                scope.launch { executeOneCell(intent.cellId) }
+
+            is NotebookIntent.ExecuteAll ->
+                runAllJob = scope.launch { handleExecuteAll() }
 
             is NotebookIntent.Interrupt ->
                 scope.launch { handleInterrupt() }
@@ -121,38 +134,68 @@ class NotebookController(
         _state.update { it.copy(notebook = updated) }
     }
 
-    private suspend fun handleExecuteCell(intent: NotebookIntent.ExecuteCell) {
-        val kernelId = currentKernelId() ?: return
-        val cell = _state.value.notebook.cells.find { it.id == intent.cellId } as? CodeCell ?: return
+    /**
+     * Runs every code cell in notebook order, awaiting each one's
+     * Completed/Error before starting the next -- `stop_on_error`, the same
+     * behavior a normal `execute_request` already gets from the gateway, made
+     * explicit here too: the loop breaks on the first cell whose execution
+     * reports an Error rather than pressing on with the rest. Cells added or
+     * removed from the notebook after this starts aren't picked up -- the
+     * cell list is snapshotted once, up front.
+     */
+    private suspend fun handleExecuteAll() {
+        val codeCellIds = _state.value.notebook.cells.filterIsInstance<CodeCell>().map { it.id }
+        for (cellId in codeCellIds) {
+            val hadError = executeOneCell(cellId)
+            if (hadError) break
+        }
+    }
+
+    /**
+     * Shared by both [NotebookIntent.ExecuteCell] and [handleExecuteAll] --
+     * single-cell Run and Run All must behave identically for the cell
+     * that's actually executing (same executingCells/kernelState updates,
+     * same event emission), the only difference is who decides what runs
+     * next. Returns whether the execution produced an
+     * [ExecutionEvent.Error], which is [handleExecuteAll]'s stop signal; the
+     * single-cell caller ignores it.
+     */
+    private suspend fun executeOneCell(cellId: CellId): Boolean {
+        val kernelId = currentKernelId() ?: return true
+        val cell = _state.value.notebook.cells.find { it.id == cellId } as? CodeCell ?: return false
 
         _state.update {
             it.copy(
-                executingCells = it.executingCells + intent.cellId,
+                executingCells = it.executingCells + cellId,
                 kernelState = if (it.kernelState is KernelUiState.Ready) KernelUiState.Busy(kernelId) else it.kernelState,
             )
         }
 
+        var hadError = false
         try {
             executeCell(kernelId, ExecuteRequest(code = cell.source.text)).collect { event ->
-                _events.emit(intent.cellId to event)
+                _events.emit(cellId to event)
 
-                // Applying Stream/DisplayData/Result/Started output onto the
-                // Cell itself is streaming wiring for a later PR (see this
-                // package's doc comments) -- only the KernelDied signal
-                // matters here, same detection the ToolWindow already does.
-                if (event is ExecutionEvent.Error && event.name == "KernelDied") {
-                    _state.update { it.copy(kernelState = KernelUiState.Dead) }
+                if (event is ExecutionEvent.Error) {
+                    hadError = true
+                    // Applying Stream/DisplayData/Result/Started output onto
+                    // the Cell itself is streaming wiring for a later PR (see
+                    // this package's doc comments) -- only the KernelDied
+                    // signal matters here, same detection the ToolWindow
+                    // already does.
+                    if (event.name == "KernelDied") _state.update { it.copy(kernelState = KernelUiState.Dead) }
                 }
             }
         } finally {
             // Single place that clears executingCells, reached on Completed,
             // on Error, on an exception from the gateway, AND on
-            // cancellation (e.g. close() while this is in flight) -- so a
-            // cell can never stay stuck "executing" forever no matter how
-            // this coroutine ends. Not a suspend call, so it's safe to run
-            // during cancellation unwinding without NonCancellable.
+            // cancellation (e.g. close() while this is in flight, or
+            // Interrupt cancelling runAllJob mid-cell) -- so a cell can never
+            // stay stuck "executing" forever no matter how this coroutine
+            // ends. Not a suspend call, so it's safe to run during
+            // cancellation unwinding without NonCancellable.
             _state.update {
-                val remaining = it.executingCells - intent.cellId
+                val remaining = it.executingCells - cellId
                 val kernelState = it.kernelState
                 it.copy(
                     executingCells = remaining,
@@ -164,9 +207,18 @@ class NotebookController(
                 )
             }
         }
+        return hadError
     }
 
     private suspend fun handleInterrupt() {
+        // Cancel the Run All sequence itself first, not just the kernel-side
+        // execution -- otherwise the cell currently running would stop (via
+        // the interruptKernel() call below surfacing as an Error/KernelDied
+        // on its event flow) but handleExecuteAll's loop would still move on
+        // to the next cell. cancel() on a job that's already finished (no
+        // Run All in flight, or a previous one already completed) is a no-op.
+        runAllJob?.cancel()
+
         val kernelId = currentKernelId() ?: return
         interruptKernel(kernelId)
     }
