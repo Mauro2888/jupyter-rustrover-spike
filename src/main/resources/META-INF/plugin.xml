@@ -21,5 +21,8 @@
             id="Jupyter Spike"
             anchor="bottom"
             factoryClass="dev.jupyterspike.ui.JupyterToolWindowFactory"/>
+
+        <!-- jupyter-platform (PR 4): placeholder .ipynb editor. -->
+        <fileEditorProvider implementation="dev.jupyterspike.platform.editor.JupyterFileEditorProvider"/>
     </extensions>
 </idea-plugin>

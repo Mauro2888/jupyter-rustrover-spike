@@ -46,6 +46,13 @@ dependencies {
         exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-core")
     }
 
+    // jupyter-platform (PR 4): JupyterFileEditorProvider, registered below in
+    // plugin.xml -- same coroutines-core exclusion reasoning as the other
+    // two, it's the runtime host for this module's IntelliJ Platform classes.
+    implementation(project(":jupyter-platform")) {
+        exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-core")
+    }
+
     // NOTE: kotlinx-coroutines is supplied by the IntelliJ Platform.
     // Never declare it here -- doing so causes classloader conflicts at runtime.
 
