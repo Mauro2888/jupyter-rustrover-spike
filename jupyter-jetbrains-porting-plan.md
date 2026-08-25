@@ -34,6 +34,14 @@ Notifications are turned off for Claude. Enable them in System Settings to get a
 jupyter-jetbrains-porting-plan.md
 
 
+> **Stato e priorità reali**: questo documento resta valido come target
+> architetturale (moduli, dependency rules, decisioni chiave), ma la sua
+> sezione 4 (PR Roadmap) riflette un caso d'uso generico ipotizzato prima
+> di conoscere l'uso reale del plugin. Per cosa è stato fatto davvero, le
+> deviazioni deliberate da questo piano, il debito tecnico tracciato, e la
+> roadmap rivista secondo l'uso reale, vedi
+> `jupyter-jetbrains-piano-stato-e-roadmap.md`.
+
 Native JetBrains Jupyter Plugin — Architectural Porting Plan
 1. Objective
 Port the behavioral capabilities of vscode-jupyter into a native JetBrains plugin written entirely in Kotlin, targeting IntelliJ IDEA and RustRover.
