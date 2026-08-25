@@ -4,6 +4,7 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.util.ui.JBUI
+import dev.jupyterspike.domain.CellId
 import dev.jupyterspike.domain.CodeCell
 import dev.jupyterspike.domain.MarkdownCell
 import dev.jupyterspike.domain.Notebook
@@ -17,9 +18,10 @@ import javax.swing.JPanel
 /**
  * Lists a notebook's cells top to bottom (porting plan, PR 5 UI structure):
  * [MarkdownCellView] for markdown/raw, [CodeCellView] wrapping a native
- * [com.intellij.openapi.editor.Editor] for code. No OutputView yet --
- * execution wiring into the UI is PR 6/8, out of scope here; a cell is just
- * its source, nothing runs.
+ * [com.intellij.openapi.editor.Editor] for code, plus a Run button and a
+ * minimal temporary output area (see [CodeCellView]'s doc comment) -- the
+ * PR 5/PR 6/PR 3 wiring in [JupyterFileEditor] drives both through
+ * [onRunCell] and [codeCellViews].
  *
  * Cell insertion/deletion/reordering is explicitly OUT OF SCOPE for this PR
  * (the plan's Scope section for PR 5 is "render code cells using native
@@ -32,21 +34,35 @@ import javax.swing.JPanel
  * native Editor -- callers must never call [CodeCellView.dispose] directly.
  * Must be built on Dispatchers.EDT (Editor/Document creation is UI-thread
  * work).
+ *
+ * [onRunCell] is threaded straight through to every [CodeCellView]'s Run
+ * button -- this panel doesn't interpret it, JupyterFileEditor does (that's
+ * where the NotebookController lives). [codeCellViews] lets the caller push
+ * execution state (running indicator, output text) back onto the right cell
+ * by [CellId] without this panel needing to know anything about
+ * NotebookController/StateFlow itself.
  */
-class NotebookEditorPanel(project: Project, notebook: Notebook) : JPanel(), Disposable {
+class NotebookEditorPanel(
+    project: Project,
+    notebook: Notebook,
+    onRunCell: (CellId) -> Unit,
+) : JPanel(), Disposable {
 
     val preferredFocusedComponent: JComponent?
+    val codeCellViews: Map<CellId, CodeCellView>
 
     init {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
         border = JBUI.Borders.empty(8)
 
         var firstFocusable: JComponent? = null
+        val views = mutableMapOf<CellId, CodeCellView>()
         notebook.cells.forEach { cell ->
             val cellComponent: JComponent = when (cell) {
                 is CodeCell -> {
-                    val view = CodeCellView(project, cell)
+                    val view = CodeCellView(project, cell, onRun = onRunCell)
                     Disposer.register(this, view)
+                    views[cell.id] = view
                     view.component
                 }
 
@@ -61,6 +77,7 @@ class NotebookEditorPanel(project: Project, notebook: Notebook) : JPanel(), Disp
             if (firstFocusable == null) firstFocusable = cellComponent
         }
         preferredFocusedComponent = firstFocusable
+        codeCellViews = views
     }
 
     // Nothing of our own to release. Every CodeCellView is registered with

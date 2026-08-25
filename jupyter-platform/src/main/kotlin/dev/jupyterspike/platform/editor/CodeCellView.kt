@@ -6,8 +6,19 @@ import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
+import com.intellij.ui.JBColor
+import com.intellij.ui.components.JBLabel
+import com.intellij.ui.components.JBScrollPane
+import com.intellij.util.ui.JBUI
+import dev.jupyterspike.domain.CellId
 import dev.jupyterspike.domain.CodeCell
+import java.awt.BorderLayout
+import java.awt.Dimension
+import javax.swing.BorderFactory
+import javax.swing.JButton
 import javax.swing.JComponent
+import javax.swing.JPanel
+import javax.swing.JTextArea
 
 /**
  * Wraps one real IntelliJ [Editor] for a [CodeCell]'s source -- not a
@@ -22,11 +33,30 @@ import javax.swing.JComponent
  * kernelspec/language_info metadata is future work, not needed until a
  * non-Python kernel shows up.
  *
+ * [onRun] is a plain callback, not a NotebookController reference -- this
+ * view has zero knowledge of the controller (jupyter-application), MVI
+ * intents, or the kernel. The wiring (JupyterFileEditor) decides what "Run"
+ * means; this class only reports that the button was clicked, for the same
+ * cellId it was built with.
+ *
+ * The output area below the editor is MINIMAL and EXPLICITLY TEMPORARY --
+ * plain accumulated text for Stream/Result/Error, no formatting investment.
+ * It exists only because PR 6's controller doesn't apply execution output
+ * onto the domain Cell yet (that's a real streaming reducer, PR 8) and this
+ * wiring still needs to show *something* happened. The porting plan's own
+ * JCEF renderer (PR 7) replaces this outright, not incrementally.
+ *
  * Must be created on Dispatchers.EDT (EditorFactory is UI-thread-only) and
  * disposed exactly once via [dispose] -- the owning [NotebookEditorPanel]
  * registers this with Disposer, never releases the editor itself.
  */
-class CodeCellView(project: Project, cell: CodeCell) : Disposable {
+class CodeCellView(
+    project: Project,
+    cell: CodeCell,
+    private val onRun: (CellId) -> Unit,
+) : Disposable {
+
+    val cellId: CellId = cell.id
 
     private val editor: Editor = EditorFactory.getInstance().let { factory ->
         val document = factory.createDocument(cell.source.text)
@@ -34,7 +64,43 @@ class CodeCellView(project: Project, cell: CodeCell) : Disposable {
         factory.createEditor(document, project, fileType, /* isViewer = */ false)
     }
 
-    val component: JComponent get() = editor.component
+    private val statusLabel = JBLabel("")
+    private val outputArea = JTextArea().apply {
+        isEditable = false
+        rows = OUTPUT_ROWS
+        border = JBUI.Borders.empty(4)
+    }
+
+    val component: JComponent = JPanel(BorderLayout()).apply {
+        val toolbar = JPanel().apply {
+            add(JButton("Run").apply { addActionListener { onRun(cellId) } })
+            add(statusLabel)
+        }
+        add(toolbar, BorderLayout.NORTH)
+        add(editor.component, BorderLayout.CENTER)
+        add(
+            JBScrollPane(outputArea).apply { preferredSize = Dimension(preferredSize.width, OUTPUT_HEIGHT) },
+            BorderLayout.SOUTH,
+        )
+    }
+
+    var isRunning: Boolean = false
+        private set
+
+    /** Must be called on Dispatchers.EDT -- touches Swing components. */
+    fun setRunning(running: Boolean) {
+        isRunning = running
+        statusLabel.text = if (running) "running..." else ""
+        editor.component.border = if (running) RUNNING_BORDER else null
+    }
+
+    /** Must be called on Dispatchers.EDT -- touches Swing components. */
+    fun appendOutput(text: String) {
+        outputArea.append(text)
+    }
+
+    /** Read-only, for tests to verify accumulated output without reaching into Swing internals. */
+    val outputText: String get() = outputArea.text
 
     // releaseEditor() asserts EDT. dispose() itself is a plain synchronous
     // Disposable callback (not a suspend fun), and Disposer.dispose() never
@@ -60,5 +126,8 @@ class CodeCellView(project: Project, cell: CodeCell) : Disposable {
 
     private companion object {
         const val LANGUAGE_EXTENSION = "py"
+        const val OUTPUT_ROWS = 4
+        const val OUTPUT_HEIGHT = 80
+        val RUNNING_BORDER = BorderFactory.createLineBorder(JBColor.ORANGE, 2)
     }
 }
