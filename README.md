@@ -57,15 +57,30 @@ platformType = RR
 platformVersion = 2025.1.3
 ```
 
+## Cosa fa ora (oltre alla ToolWindow)
+
+Aprendo un `.ipynb` (tab in basso **"Jupyter Notebook"** -- IntelliJ 2025.1
+bundla anche un suo plugin Jupyter che accetta `.ipynb`, quindi vedrai due
+tab, vedi "Punti fragili noti"):
+
+- editor nativo IntelliJ per ogni cella di codice (non testo semplice)
+- bottone **Run** per cella, **Interrupt** a livello di notebook
+- kernel avviato lazy al primo Run/Interrupt, mai all'apertura del file
+- indicatore minimale di "sta eseguendo" per cella
+- un'area di output MINIMALE ed ESPLICITAMENTE TEMPORANEA sotto ogni cella
+  (testo grezzo, nessuna formattazione -- sostituita dal renderer JCEF in
+  PR 7, non incrementalmente)
+
 ## Cosa NON fa (di proposito)
 
-- nessun parsing `.ipynb`
-- nessun `FileEditorProvider`
-- nessun editor IntelliJ nativo per le celle
-- nessun rendering JCEF (le immagini sono solo contate, non mostrate)
-- nessuna persistenza
+- editing di cella collegato al salvataggio (`UpdateCellSource` esiste come
+  use case ma non è ancora agganciato a un'azione UI)
+- salvataggio verso `.ipynb`
+- rendering JCEF (le immagini sono solo contate, non mostrate)
+- output applicato alla `Cell` nel dominio (lo stream esiste, ma non tocca
+  ancora il modello -- è un reducer vero, PR 8)
 
-Tutto questo è PR 1–8 del piano.
+Tutto questo è PR 7–8 del piano.
 
 ## Moduli
 
@@ -75,9 +90,10 @@ sopra questo spike, un modulo Gradle alla volta:
 | Modulo | PR | Contenuto |
 |---|---|---|
 | `jupyter-domain` | PR 1 | Modello di dominio puro (`Notebook`, `Cell`, `CellOutput`), DTO nbformat, `NotebookRepository` (porta) |
-| `jupyter-application` | PR 2 | `KernelGateway` (porta), use case, `ExecutionEvent` |
+| `jupyter-application` | PR 2, PR 6 | `KernelGateway` (porta), use case, `ExecutionEvent`, `NotebookController` MVI (`state`/`events`) |
 | `jupyter-infrastructure` | PR 3 | `JupyterKernelGateway` (ZMQ reale), `ConnectionInfo`, `MessageCodec`, `PythonInterpreterResolver` |
-| (root, modulo plugin) | — | `JupyterToolWindowFactory`, `plugin.xml` -- l'unico modulo con dipendenza IntelliJ Platform |
+| `jupyter-platform` | PR 4, PR 5 | `IntellijNotebookRepository`, `JupyterFileEditorProvider`, `NotebookEditorPanel`/`CodeCellView` (editor nativi) |
+| (root, modulo plugin) | — | `JupyterToolWindowFactory`, wiring PR3+5+6 in `JupyterFileEditor`, `plugin.xml` -- root e `jupyter-platform` sono gli unici moduli con dipendenza IntelliJ Platform |
 
 `jupyter-domain`/`jupyter-application`/`jupyter-infrastructure` non dipendono
 mai da IntelliJ Platform o Swing (verificato da un `ArchitectureTest`
@@ -109,6 +125,17 @@ grep-based in ciascuno) e buildano/testano standalone.
   evitare due copie a runtime.
 - **Versione piattaforma**: `2025.1.3` è un segnaposto. Verificala prima del
   primo build.
+- **Plugin Jupyter bundled in IntelliJ 2025.1**: id `intellij.jupyter`,
+  registra `JupyterDSFileEditorProvider` per `.ipynb` (JCEF, read-only senza
+  abbonamento). Scoperto durante una verifica manuale in sandbox, non dai
+  test automatici -- accettano lo stesso file entrambi, ed entrambi usano
+  `FileEditorPolicy.HIDE_DEFAULT_EDITOR` (non `HIDE_OTHER_EDITORS`), quindi
+  coesistono come tab separate in basso. Aprendo un `.ipynb` per la prima
+  volta si vede di default la tab del plugin bundled, non la nostra ("Jupyter
+  Notebook") -- serve cliccare la tab giusta. Non risolto, solo annotato: se
+  diventa un problema reale, un `<fileEditorProvider order="first">` (o
+  verificare se il bundled supporta un modo di disabilitarlo in sandbox) è la
+  prossima cosa da provare.
 
 ## Git
 
