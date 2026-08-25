@@ -3,7 +3,6 @@ import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 
 plugins {
     kotlin("jvm") version "2.1.20"
-    kotlin("plugin.serialization") version "2.1.20"
     id("org.jetbrains.intellij.platform") version "2.18.1"
 }
 
@@ -27,32 +26,28 @@ dependencies {
         testFramework(TestFrameworkType.JUnit5)
     }
 
-    // jupyter-infrastructure (PR 3): ConnectionInfo/MessageCodec/
-    // PythonInterpreterResolver moved there. dev.jupyterspike.kernel.
-    // KernelClient (this module) still imports them directly for now --
-    // it's being replaced by JupyterKernelGateway later in this same PR,
-    // at which point this whole dev.jupyterspike.kernel package, and the
-    // explicit jeromq/serialization deps below, go away.
+    // jupyter-application (PR 2) and jupyter-infrastructure (PR 3): the
+    // ToolWindow talks to the kernel only through KernelGateway/the use
+    // cases, never through ZMQ or jeromq/kotlinx-serialization directly --
+    // those stay implementation details of jupyter-infrastructure, bundled
+    // into this plugin transitively.
+    // kotlinx-coroutines-core is supplied by the IntelliJ Platform at
+    // runtime. jupyter-application/jupyter-infrastructure declare their own
+    // real dependency on it (they must build/test standalone, outside the
+    // IDE); without excluding it on both, that copy would also get bundled
+    // into this plugin's distribution alongside the platform's own -- a
+    // classloader conflict, the same category of problem kotlinx-
+    // serialization-json caused before it was fully isolated to
+    // jupyter-infrastructure.
+    implementation(project(":jupyter-application")) {
+        exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-core")
+    }
     implementation(project(":jupyter-infrastructure")) {
-        // kotlinx-coroutines-core is supplied by the IntelliJ Platform at
-        // runtime. jupyter-infrastructure declares its own real dependency
-        // on it (it must build/test standalone, outside the IDE); without
-        // this exclude, that copy would also get bundled into this plugin's
-        // distribution alongside the platform's own -- a classloader
-        // conflict, the same category of problem the kotlinx-serialization-
-        // json comment below already warns about.
         exclude(group = "org.jetbrains.kotlinx", module = "kotlinx-coroutines-core")
     }
 
-    // ZeroMQ transport for the Jupyter wire protocol. Pure Java, no native deps.
-    implementation("org.zeromq:jeromq:0.6.0")
-
     // NOTE: kotlinx-coroutines is supplied by the IntelliJ Platform.
     // Never declare it here -- doing so causes classloader conflicts at runtime.
-    //
-    // kotlinx-serialization-json is *sometimes* bundled depending on IDE build.
-    // If you hit a NoSuchMethodError at runtime, change this to compileOnly.
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
     // testFramework(JUnit5) above wires the IDE-bundled JUnit5 bootstrap jars;
     // it does not put junit-jupiter on the compile classpath, hence this too.

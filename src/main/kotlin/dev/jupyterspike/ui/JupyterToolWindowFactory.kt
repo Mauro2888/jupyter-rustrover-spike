@@ -8,9 +8,14 @@ import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.content.ContentFactory
 import com.intellij.util.ui.JBUI
-import dev.jupyterspike.infrastructure.kernel.PythonInterpreterResolver
-import dev.jupyterspike.kernel.ExecutionEvent
-import dev.jupyterspike.kernel.KernelClient
+import dev.jupyterspike.application.kernel.ExecuteRequest
+import dev.jupyterspike.application.kernel.ExecutionEvent
+import dev.jupyterspike.application.kernel.KernelId
+import dev.jupyterspike.application.kernel.KernelSpec
+import dev.jupyterspike.application.usecase.ExecuteCell
+import dev.jupyterspike.application.usecase.InterruptKernel
+import dev.jupyterspike.application.usecase.StartKernel
+import dev.jupyterspike.infrastructure.kernel.JupyterKernelGateway
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -38,10 +43,25 @@ class JupyterToolWindowFactory : ToolWindowFactory {
 /**
  * Deliberately plain Swing. This spike answers one question -- does the wire
  * protocol work -- so the UI stays disposable. Native cell editors are PR 5.
+ *
+ * Talks to the kernel through jupyter-application's KernelGateway port
+ * (JupyterKernelGateway underneath) instead of a plugin-local client; see
+ * jupyter-jetbrains-porting-plan.md, PR 3.
  */
-private class JupyterSpikePanel(private val project: Project) : Disposable {
+private class JupyterSpikePanel(project: Project) : Disposable {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private val gateway = JupyterKernelGateway(projectBasePath = project.basePath)
+    private val startKernel = StartKernel(gateway)
+    private val interruptKernel = InterruptKernel(gateway)
+    private val executeCell = ExecuteCell(gateway)
+
+    // KernelGateway has no isAlive() query (see the port in jupyter-
+    // application) -- a dead kernel is detected from the event stream itself
+    // (ExecutionEvent.Error("KernelDied", ...), see render()) and clears this
+    // so the next Run starts a fresh one, same end-user behavior as before.
+    private var kernelId: KernelId? = null
 
     private val input = JTextArea("print('hello from the kernel')\n1 + 1\n").apply {
         border = JBUI.Borders.empty(8)
@@ -53,8 +73,6 @@ private class JupyterSpikePanel(private val project: Project) : Disposable {
 
     private val runButton = JButton("Run")
     private val interruptButton = JButton("Interrupt").apply { isEnabled = false }
-
-    private var kernel: KernelClient? = null
 
     val component: JPanel = JPanel(BorderLayout()).apply {
         val split = JSplitPane(
@@ -71,8 +89,12 @@ private class JupyterSpikePanel(private val project: Project) : Disposable {
     }
 
     init {
+        Disposer.register(this, Disposable { gateway.close() })
         runButton.addActionListener { run() }
-        interruptButton.addActionListener { kernel?.interrupt() }
+        interruptButton.addActionListener {
+            val id = kernelId ?: return@addActionListener
+            scope.launch { interruptKernel(id) }
+        }
     }
 
     private fun run() {
@@ -82,9 +104,9 @@ private class JupyterSpikePanel(private val project: Project) : Disposable {
 
         scope.launch {
             try {
-                val client = ensureKernel() ?: return@launch
+                val id = ensureKernel() ?: return@launch
 
-                client.execute(code)
+                executeCell(id, ExecuteRequest(code))
                     .catch { e -> append("\n[transport error] ${e.message}\n") }
                     .collect { event -> append(render(event)) }
             } finally {
@@ -96,26 +118,15 @@ private class JupyterSpikePanel(private val project: Project) : Disposable {
         }
     }
 
-    private suspend fun ensureKernel(): KernelClient? {
-        kernel?.takeIf { it.isAlive() }?.let { return it }
+    private suspend fun ensureKernel(): KernelId? {
+        kernelId?.let { return it }
 
-        kernel?.let { Disposer.dispose(it) }
-
-        val python = PythonInterpreterResolver.resolve(project.basePath)
-        if (python == null) {
-            append("No Python interpreter found. Checked .venv, venv, env, then PATH.\n")
-            return null
-        }
-        if (!PythonInterpreterResolver.hasIpykernel(python)) {
-            append("Found $python but ipykernel is missing.\nRun: $python -m pip install ipykernel\n")
-            return null
-        }
-
-        append("Starting kernel: $python\n")
-        return KernelClient(python).also {
-            Disposer.register(this, it)
-            it.start()
-            kernel = it
+        append("Starting kernel...\n")
+        return try {
+            startKernel(KernelSpec(name = "python3")).also { kernelId = it }
+        } catch (e: Exception) {
+            append("Failed to start kernel: ${e.message}\n")
+            null
         }
     }
 
@@ -124,7 +135,10 @@ private class JupyterSpikePanel(private val project: Project) : Disposable {
         is ExecutionEvent.Stream -> event.text
         is ExecutionEvent.Result -> "${event.text}\n"
         is ExecutionEvent.DisplayData -> "[${event.mimeType}, ${event.data.length} bytes]\n"
-        is ExecutionEvent.Error -> "${event.name}: ${event.value}\n"
+        is ExecutionEvent.Error -> {
+            if (event.name == "KernelDied") kernelId = null
+            "${event.name}: ${event.value}\n"
+        }
         is ExecutionEvent.Completed -> "--- done ---\n\n"
     }
 
@@ -135,6 +149,6 @@ private class JupyterSpikePanel(private val project: Project) : Disposable {
 
     override fun dispose() {
         scope.cancel()
-        kernel = null
+        kernelId = null
     }
 }

@@ -25,14 +25,18 @@ vedere senza dover cercare nella doc.
 ## Stato del progetto
 
 Spike per validare il transport ZMQ verso un kernel Jupyter reale da
-Kotlin/IntelliJ Platform, senza server Jupyter. Fa: avvio kernel, invio
-`execute_request`, streaming di `ExecutionEvent` via `Flow`, in una
-ToolWindow minimale. Non fa: parsing `.ipynb`, editor nativo per celle,
-rendering JCEF, persistenza -- quello è il piano di porting completo
-(`jupyter-jetbrains-porting-plan.md`), non questo spike.
+Kotlin/IntelliJ Platform, senza server Jupyter, che si sta trasformando nel
+porting completo un modulo alla volta (`jupyter-jetbrains-porting-plan.md`).
+Ad oggi: `jupyter-domain` (modello notebook, PR 1), `jupyter-application`
+(porta `KernelGateway`, use case, PR 2), `jupyter-infrastructure`
+(`JupyterKernelGateway` su ZMQ reale, PR 3) più il modulo plugin
+(`JupyterToolWindowFactory`, unico con dipendenza IntelliJ Platform). Fa:
+avvio kernel, invio `execute_request`, streaming di `ExecutionEvent` via
+`Flow`, in una ToolWindow minimale. Non fa ancora: parsing `.ipynb` collegato
+all'editor, editor nativo per celle, rendering JCEF, persistenza (PR 4+).
 
-Prossimo passo pianificato: sostituire lo `Thread.sleep(300)` euristico
-dopo il connect di iopub (`KernelClient.start()`) con un handshake
-`kernel_info_request`/reply sul canale shell -- non soggetto al problema
-del late-joiner SUB, a differenza di un delay fisso. Vedi README e
-commento in `KernelClient.kt` per l'evidenza empirica del problema attuale.
+Prossimo passo pianificato: PR 4 (`.ipynb` FileEditorProvider). Il debito
+storico sullo `Thread.sleep(300)` del late-joiner SUB è stato risolto in
+PR 3 con un handshake `kernel_info_request`/reply reale (vedi README,
+sezione "Punti fragili noti", e commento in
+`JupyterKernelGateway.awaitKernelInfoReply()`).

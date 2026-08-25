@@ -67,35 +67,46 @@ platformVersion = 2025.1.3
 
 Tutto questo è PR 1–8 del piano.
 
-## Cosa si riusa dopo
+## Moduli
 
-`kernel/` migra quasi intatto in `jupyter-infrastructure`:
+Il piano di porting (`jupyter-jetbrains-porting-plan.md`) si sta costruendo
+sopra questo spike, un modulo Gradle alla volta:
 
-| File | Destinazione |
-|---|---|
-| `ConnectionInfo.kt` | `infrastructure/kernel/` |
-| `MessageCodec.kt` | `infrastructure/kernel/` |
-| `KernelClient.kt` | diventa `JupyterKernelGateway` |
-| `PythonInterpreterResolver.kt` | porta + adapter |
-| `ExecutionEvent.kt` | sale nell'application layer |
+| Modulo | PR | Contenuto |
+|---|---|---|
+| `jupyter-domain` | PR 1 | Modello di dominio puro (`Notebook`, `Cell`, `CellOutput`), DTO nbformat, `NotebookRepository` (porta) |
+| `jupyter-application` | PR 2 | `KernelGateway` (porta), use case, `ExecutionEvent` |
+| `jupyter-infrastructure` | PR 3 | `JupyterKernelGateway` (ZMQ reale), `ConnectionInfo`, `MessageCodec`, `PythonInterpreterResolver` |
+| (root, modulo plugin) | — | `JupyterToolWindowFactory`, `plugin.xml` -- l'unico modulo con dipendenza IntelliJ Platform |
 
-`ui/` è usa-e-getta.
+`jupyter-domain`/`jupyter-application`/`jupyter-infrastructure` non dipendono
+mai da IntelliJ Platform o Swing (verificato da un `ArchitectureTest`
+grep-based in ciascuno) e buildano/testano standalone.
 
 ## Punti fragili noti
 
 - **Race sulle porte**: le porte sono chiuse prima che il kernel le apra.
-  Standard (lo fa anche `jupyter_client`) ma occasionalmente flaky.
-- **SUB late joiner**: c'è uno `Thread.sleep(300)` dopo il connect di iopub.
-  Misurato su 20 run reali per condizione: senza sleep si perde il primo
-  output 7/20 volte (35%), con sleep=300ms 2/20 (10%) -- aiuta molto ma non
-  elimina la race, è un delay fisso contro un handshake a latenza variabile.
-  Fix più robusto: `kernel_info_request`/reply sul canale shell (diretto
-  DEALER-ROUTER, non soggetto al late-joiner) invece di aspettare
-  `status: starting` su iopub, che soffre dello stesso problema.
-- **`kotlinx-serialization-json`**: dichiarato come `implementation`. Se in
-  runtime arriva un `NoSuchMethodError`, passalo a `compileOnly` — la
-  piattaforma ne bundla già una versione.
-- **`kotlinx-coroutines` non va mai dichiarato**: lo fornisce la piattaforma.
+  Standard (lo fa anche `jupyter_client`) ma occasionalmente flaky. Non
+  ancora risolto.
+- **SUB late joiner -- RISOLTO (PR 3)**: c'era uno `Thread.sleep(300)` dopo
+  il connect di iopub. Sostituito con un handshake reale in
+  `JupyterKernelGateway.awaitKernelInfoReply()`: invia `kernel_info_request`
+  sul canale shell e attende sia la reply su shell sia il corrispondente
+  `status: idle` su iopub. Il solo shell non basta (prova solo che il
+  processo è vivo, non che la sottoscrizione SUB sia propagata) -- misurato:
+  si bloccava comunque circa 1 volta su 3. La conferma via iopub può a sua
+  volta perdersi per lo stesso late-joiner, quindi l'handshake ri-manda
+  `kernel_info_request` ogni 250ms finché non osserva un bracket busy/idle
+  per il tentativo corrente. Verificato su 15 run consecutive della suite di
+  integrazione: 0 fallimenti (era 7/20 senza attesa, 2/20 con lo sleep fisso).
+- **`kotlinx-serialization-json`**: dichiarato come `implementation` in
+  `jupyter-infrastructure`. Se in runtime arriva un `NoSuchMethodError`,
+  passalo a `compileOnly` — la piattaforma ne bundla già una versione.
+- **`kotlinx-coroutines` non va mai dichiarato nel modulo plugin**: lo
+  fornisce la piattaforma. `jupyter-application`/`jupyter-infrastructure` lo
+  dichiarano per davvero (devono buildare standalone); il modulo plugin
+  esclude quella dipendenza transitiva nel proprio `build.gradle.kts` per
+  evitare due copie a runtime.
 - **Versione piattaforma**: `2025.1.3` è un segnaposto. Verificala prima del
   primo build.
 
