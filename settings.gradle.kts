@@ -21,3 +21,10 @@ include(":jupyter-application")
 // infrastructure libraries (ZMQ, kotlinx-serialization) but still zero
 // IntelliJ Platform / Swing -- it must build and test standalone too.
 include(":jupyter-infrastructure")
+
+// jupyter-platform (PR 4): the PLATFORM adapter from the porting plan's
+// dependency rules (section 7) -- the one place besides the root plugin
+// module allowed to depend on IntelliJ Platform (VFS, FileEditor,
+// Disposable). Depends on jupyter-application (and transitively
+// jupyter-infrastructure/jupyter-domain), never the other way round.
+include(":jupyter-platform")
