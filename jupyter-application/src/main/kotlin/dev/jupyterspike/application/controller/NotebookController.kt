@@ -112,6 +112,9 @@ class NotebookController(
             is NotebookIntent.Save ->
                 scope.launch { handleSave() }
 
+            is NotebookIntent.ReloadFromDisk ->
+                handleReloadFromDisk(intent)
+
             is NotebookIntent.ExecuteCell ->
                 scope.launch { executeOneCell(intent.cellId) }
 
@@ -173,6 +176,22 @@ class NotebookController(
     private suspend fun handleSave() {
         saveNotebook(_state.value.notebook)
         _state.update { it.copy(isDirty = false, saveVersion = it.saveVersion + 1) }
+    }
+
+    /**
+     * See [NotebookIntent.ReloadFromDisk] -- refuses to run if
+     * [NotebookUiState.isDirty] is already true. This is the second,
+     * independent guard against silently discarding an unsaved local edit:
+     * the platform layer already checks the same flag before it even loads
+     * the on-disk copy it would pass here (see JupyterFileEditor), but that
+     * check-then-act has its own tiny race window (a keystroke landing
+     * between that check and this call) -- this makes the controller itself,
+     * the single source of truth for [NotebookUiState.isDirty], refuse to
+     * overwrite regardless of what the caller already checked.
+     */
+    private fun handleReloadFromDisk(intent: NotebookIntent.ReloadFromDisk) {
+        if (_state.value.isDirty) return
+        _state.update { it.copy(notebook = intent.notebook, isDirty = false) }
     }
 
     /**

@@ -11,6 +11,11 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.openapi.vfs.newvfs.BulkFileListener
+import com.intellij.openapi.vfs.newvfs.events.VFileContentChangeEvent
+import com.intellij.openapi.vfs.newvfs.events.VFileEvent
+import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
 import dev.jupyterspike.application.controller.KernelUiState
@@ -23,6 +28,7 @@ import dev.jupyterspike.application.kernel.KernelSpec
 import dev.jupyterspike.application.usecase.LoadNotebook
 import dev.jupyterspike.application.usecase.ShutdownKernel
 import dev.jupyterspike.domain.CellId
+import dev.jupyterspike.domain.CodeCell
 import dev.jupyterspike.domain.NotebookId
 import dev.jupyterspike.domain.Source
 import dev.jupyterspike.platform.repository.IntellijNotebookRepository
@@ -80,6 +86,15 @@ import javax.swing.JPanel
  * this editor's focus tree) -- it is NOT guaranteed across all focus states,
  * unlike the Save Notebook button, which always works.
  *
+ * EXTERNAL CHANGES: a [BulkFileListener] on `VirtualFileManager.VFS_CHANGES`
+ * (see [handleExternalChange]) reloads [file] when it changes on disk
+ * outside the IDE, but only if there is no pending local edit
+ * ([dev.jupyterspike.application.controller.NotebookUiState.isDirty]) and
+ * the cell structure is unchanged (see [handleExternalChange]'s own doc
+ * comment for both limits) -- otherwise it warns via
+ * [externalChangeWarningLabel] instead of silently overwriting or silently
+ * doing nothing.
+ *
  * Lazy kernel start: [kernelGateway] is real (JupyterKernelGateway,
  * constructed by [JupyterFileEditorProvider]), so starting it costs a real
  * Python process. Opening a file must not pay that cost just to look at a
@@ -128,6 +143,15 @@ class JupyterFileEditor(
     private var lastKnownKernelId: KernelId? = null
     private var lastFiredDirty = false
 
+    // Set for the duration of our own Save (see saveNotebook()) so the VFS
+    // listener below doesn't treat the write it *causes* as an external
+    // change. Not perfectly race-proof against every possible interleaving,
+    // but the VFS_CHANGES event for a writeAction we ourselves triggered
+    // fires synchronously, nested inside that same writeAction call, which
+    // is well inside this flag's window.
+    @Volatile
+    private var savingInFlight = false
+
     private val kernelStateLabel = JBLabel("Kernel: ${KernelUiState.Idle.label()}")
     private val runAllButton = JButton("Run All").apply { addActionListener { runAllCells() } }
     private val saveButton = JButton("Save Notebook").apply { addActionListener { saveNotebook() } }
@@ -146,17 +170,32 @@ class JupyterFileEditor(
         override fun actionPerformed(e: AnActionEvent) = saveNotebook()
     }
 
+    // Internal, not private: tests assert on visibility/text directly (no
+    // Swing-tree-walking helper exists for this in this module, and adding
+    // one just for a single label would be more code than the assertion
+    // itself) -- see JupyterFileEditorControllerWiringTest.
+    internal val externalChangeWarningLabel = JBLabel("").apply {
+        isVisible = false
+        foreground = JBColor.RED
+    }
+
     private val contentPanel = JPanel(BorderLayout()).apply {
         add(JBLabel("Loading ${file.name}...", JBLabel.CENTER), BorderLayout.CENTER)
     }
 
     private val rootPanel = JPanel(BorderLayout()).apply {
         add(
-            JPanel().apply {
-                add(kernelStateLabel)
-                add(runAllButton)
-                add(saveButton)
-                add(interruptButton)
+            JPanel(BorderLayout()).apply {
+                add(
+                    JPanel().apply {
+                        add(kernelStateLabel)
+                        add(runAllButton)
+                        add(saveButton)
+                        add(interruptButton)
+                    },
+                    BorderLayout.NORTH,
+                )
+                add(externalChangeWarningLabel, BorderLayout.SOUTH)
             },
             BorderLayout.NORTH,
         )
@@ -167,6 +206,23 @@ class JupyterFileEditor(
         ActionManager.getInstance().getAction("SaveAll")?.shortcutSet?.let { shortcuts ->
             saveShortcutAction.registerCustomShortcutSet(shortcuts, rootPanel, this)
         }
+
+        // BulkFileListener/VFS_CHANGES verified against this pinned
+        // platform's actual decompiled classes (util-8.jar), not assumed --
+        // same discipline as the rest of this module's IntelliJ SDK usage.
+        // connect(this) ties the subscription's lifetime to this editor's
+        // own Disposable, same as everything else here -- no separate
+        // teardown needed in dispose().
+        project.messageBus.connect(this).subscribe(
+            VirtualFileManager.VFS_CHANGES,
+            object : BulkFileListener {
+                override fun after(events: List<VFileEvent>) {
+                    if (savingInFlight) return
+                    if (events.none { it is VFileContentChangeEvent && it.file == file }) return
+                    handleExternalChange()
+                }
+            },
+        )
 
         scope.launch {
             val notebook = try {
@@ -214,8 +270,78 @@ class JupyterFileEditor(
         }
     }
 
+    /**
+     * Dispatches `NotebookIntent.Save` and waits for it to actually land
+     * (via `NotebookUiState.saveVersion` bumping -- not `!isDirty`: if
+     * nothing was dirty when this is called, `state.first { !it.isDirty }`
+     * would resolve immediately against the *already-true* old value and
+     * never actually observe this particular save completing) before
+     * clearing [savingInFlight]. That window is what keeps the VFS listener
+     * from mistaking our own write for an external one -- see
+     * [savingInFlight]'s doc comment.
+     */
     internal fun saveNotebook() {
-        scope.launch { controller?.dispatch(NotebookIntent.Save) }
+        scope.launch {
+            val ctrl = controller ?: return@launch
+            val versionBefore = ctrl.state.value.saveVersion
+            savingInFlight = true
+            try {
+                ctrl.dispatch(NotebookIntent.Save)
+                withTimeoutOrNull(SAVE_TIMEOUT_MS) { ctrl.state.first { it.saveVersion != versionBefore } }
+            } finally {
+                savingInFlight = false
+            }
+        }
+    }
+
+    /**
+     * The .ipynb changed on disk outside the IDE. Two independent things can
+     * block a reload, each shown to the user rather than silently dropped:
+     * - a pending local edit ([dev.jupyterspike.application.controller.NotebookUiState.isDirty])
+     *   -- never overwritten, see [NotebookIntent.ReloadFromDisk]'s own
+     *   guard, which this checks again before even bothering to load from
+     *   disk (belt and suspenders, same reasoning as that intent's doc
+     *   comment).
+     * - a structural change (cells added/removed/reordered externally) --
+     *   [NotebookEditorPanel] builds its cell views once and stays fixed (PR
+     *   5's own documented scope), so there is nowhere to put a cell that
+     *   wasn't there when this editor opened. Declared out of scope here too,
+     *   not silently ignored: the user sees why nothing happened.
+     */
+    private fun handleExternalChange() {
+        scope.launch {
+            val ctrl = controller ?: return@launch
+            val current = ctrl.state.value
+            if (current.isDirty) {
+                withContext(Dispatchers.EDT) {
+                    showExternalChangeWarning("Notebook modificato esternamente -- ignorato: ci sono modifiche locali non salvate.")
+                }
+                return@launch
+            }
+
+            val fresh = runCatching { loadNotebook(NotebookId(file.path)) }.getOrNull() ?: return@launch
+            if (fresh.cells.map { it.id } != current.notebook.cells.map { it.id }) {
+                withContext(Dispatchers.EDT) {
+                    showExternalChangeWarning(
+                        "Notebook modificato esternamente in modo strutturale (celle aggiunte/rimosse/riordinate) -- " +
+                            "non ricaricato: fuori scope per questa versione, riapri il file per vedere le modifiche.",
+                    )
+                }
+                return@launch
+            }
+
+            ctrl.dispatch(NotebookIntent.ReloadFromDisk(fresh))
+            withContext(Dispatchers.EDT) {
+                fresh.cells.forEach { cell ->
+                    if (cell is CodeCell) notebookPanel?.codeCellViews?.get(cell.id)?.setSource(cell.source.text)
+                }
+            }
+        }
+    }
+
+    private fun showExternalChangeWarning(text: String) {
+        externalChangeWarningLabel.text = text
+        externalChangeWarningLabel.isVisible = true
     }
 
     private suspend fun ensureKernelStarted() {
@@ -357,5 +483,6 @@ class JupyterFileEditor(
 
     private companion object {
         const val KERNEL_START_TIMEOUT_MS = 15_000L
+        const val SAVE_TIMEOUT_MS = 10_000L
     }
 }

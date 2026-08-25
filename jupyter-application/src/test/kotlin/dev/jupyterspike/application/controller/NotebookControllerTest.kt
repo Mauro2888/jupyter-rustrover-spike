@@ -137,6 +137,35 @@ class NotebookControllerTest {
     }
 
     @Test
+    fun `ReloadFromDisk replaces the notebook and clears dirty when there is no pending local edit`() {
+        val notebook = notebookWith(codeCell(cellA, "old"))
+        val controller = NotebookController(notebook, FakeKernelGateway(), FakeNotebookRepository())
+        val reloaded = notebookWith(codeCell(cellA, "changed externally"))
+
+        controller.dispatch(NotebookIntent.ReloadFromDisk(reloaded))
+
+        val state = controller.state.value
+        assertEquals("changed externally", state.notebook.cellSource(cellA))
+        assertTrue(!state.isDirty)
+    }
+
+    @Test
+    fun `ReloadFromDisk is a no-op when there is a pending local edit -- never silently discards it`() {
+        val notebook = notebookWith(codeCell(cellA, "old"))
+        val controller = NotebookController(notebook, FakeKernelGateway(), FakeNotebookRepository())
+        controller.dispatch(NotebookIntent.UpdateSource(cellA, Source("my unsaved edit")))
+        val dirtyState = controller.state.value
+        val reloaded = notebookWith(codeCell(cellA, "changed externally"))
+
+        controller.dispatch(NotebookIntent.ReloadFromDisk(reloaded))
+
+        assertTrue(dirtyState === controller.state.value) {
+            "expected ReloadFromDisk to leave the dirty state untouched"
+        }
+        assertEquals("my unsaved edit", controller.state.value.notebook.cellSource(cellA))
+    }
+
+    @Test
     fun `ExecuteCell tracks executingCells and clears it on Completed`() = runBlocking {
         // Deliberately a gated fake, not the plain instant FakeKernelGateway:
         // with no suspension point, add-then-remove from executingCells can

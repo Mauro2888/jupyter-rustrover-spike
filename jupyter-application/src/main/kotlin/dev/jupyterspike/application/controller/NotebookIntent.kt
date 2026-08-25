@@ -2,6 +2,7 @@ package dev.jupyterspike.application.controller
 
 import dev.jupyterspike.application.kernel.KernelSpec
 import dev.jupyterspike.domain.CellId
+import dev.jupyterspike.domain.Notebook
 import dev.jupyterspike.domain.Source
 
 /**
@@ -41,6 +42,18 @@ sealed interface NotebookIntent {
      * [NotebookUiState.isDirty]. See [NotebookController.handleSave].
      */
     data object Save : NotebookIntent
+
+    /**
+     * Replaces [NotebookUiState.notebook] wholesale with [notebook] and
+     * clears [NotebookUiState.isDirty] -- for the platform layer's "the
+     * .ipynb changed on disk outside the IDE" handling. A no-op if
+     * [NotebookUiState.isDirty] is already true: this intent must never
+     * silently discard an unsaved local edit, and the platform layer is
+     * expected to check the same thing itself before even loading a fresh
+     * copy from disk (see JupyterFileEditor) -- this is the second,
+     * independent guard, not the only one.
+     */
+    data class ReloadFromDisk(val notebook: Notebook) : NotebookIntent
 
     data object Interrupt : NotebookIntent
     data class StartKernel(val spec: KernelSpec) : NotebookIntent

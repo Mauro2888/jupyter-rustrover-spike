@@ -1,9 +1,12 @@
 package dev.jupyterspike.platform.editor
 
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.writeAction
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VfsUtil
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.junit5.TestApplication
 import com.intellij.testFramework.junit5.fixture.projectFixture
 import com.intellij.testFramework.junit5.fixture.tempPathFixture
@@ -223,6 +226,67 @@ class JupyterFileEditorControllerWiringTest {
 
         val onDisk = runBlocking { LoadNotebook(IntellijNotebookRepository())(NotebookId(editor.file.path)) }
         assertEquals("1 + 1", (onDisk.cells.single { it.id == CELL_ID } as CodeCell).source.text)
+    }
+
+    @Test
+    fun `external file change reloads the cell when there is no pending local edit`() {
+        val gateway = FakeKernelGateway()
+        val editor = editorFor(gateway, json = codeCellJson("1 + 1"))
+        try {
+            waitForLoad(editor)
+            val view = checkNotNull(editor.notebookPanel?.codeCellViews?.get(CELL_ID))
+            val controller = checkNotNull(editor.controller)
+            assertTrue(!controller.state.value.isDirty)
+
+            overwriteFileContent(editor.file, codeCellJson("42 + 1"))
+
+            waitUntil(timeoutMs = 5_000) { view.currentSource == "42 + 1" }
+            assertEquals(
+                "42 + 1",
+                (controller.state.value.notebook.cells.single { it.id == CELL_ID } as CodeCell).source.text,
+            )
+
+            // The recursion check: setSource() (used to push the reloaded
+            // text into the Editor) must not loop back into UpdateSource and
+            // re-mark the notebook dirty. A generous margin past the
+            // debounce window that a (buggy) round-trip would need.
+            Thread.sleep(1_000)
+            assertTrue(!controller.state.value.isDirty) {
+                "expected the reload to leave the notebook clean, got isDirty=${controller.state.value.isDirty}"
+            }
+        } finally {
+            Disposer.dispose(editor)
+        }
+    }
+
+    @Test
+    fun `external file change is ignored (and warned about) when there is a pending local edit`() {
+        val gateway = FakeKernelGateway()
+        val editor = editorFor(gateway, json = codeCellJson("1 + 1"))
+        try {
+            waitForLoad(editor)
+            val view = checkNotNull(editor.notebookPanel?.codeCellViews?.get(CELL_ID))
+            val controller = checkNotNull(editor.controller)
+
+            ApplicationManager.getApplication().invokeAndWait { "9".forEach { view.typeForTest(it) } }
+            runBlocking { withTimeout(2_000) { controller.state.first { it.isDirty } } }
+            val localSource = view.currentSource
+
+            overwriteFileContent(editor.file, codeCellJson("999"))
+
+            waitUntil(timeoutMs = 5_000) { editor.externalChangeWarningLabel.isVisible }
+            // A margin past what a (buggy) reload would need to actually
+            // overwrite the Editor -- the real assertion is what follows.
+            Thread.sleep(500)
+            assertEquals(localSource, view.currentSource) { "external change must never overwrite an unsaved local edit" }
+            assertTrue(controller.state.value.isDirty)
+        } finally {
+            Disposer.dispose(editor)
+        }
+    }
+
+    private fun overwriteFileContent(file: VirtualFile, json: String) {
+        runBlocking { writeAction { VfsUtil.saveText(file, json) } }
     }
 
     @Test
