@@ -14,6 +14,7 @@ import dev.jupyterspike.domain.CellId
 import dev.jupyterspike.domain.CodeCell
 import java.awt.BorderLayout
 import java.awt.Dimension
+import java.awt.FlowLayout
 import javax.swing.BorderFactory
 import javax.swing.JButton
 import javax.swing.JComponent
@@ -72,7 +73,11 @@ class CodeCellView(
     }
 
     val component: JComponent = JPanel(BorderLayout()).apply {
-        val toolbar = JPanel().apply {
+        // Explicit FlowLayout.LEFT -- manual verification (see the git log
+        // for this change) found the default-constructed JPanel's FlowLayout
+        // rendering Run at the far right of the cell, not next to the code
+        // it runs, on a panel this wide.
+        val toolbar = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
             add(JButton("Run").apply { addActionListener { onRun(cellId) } })
             add(statusLabel)
         }
