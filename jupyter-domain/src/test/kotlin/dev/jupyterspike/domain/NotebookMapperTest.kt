@@ -149,6 +149,30 @@ class NotebookMapperTest {
     }
 
     @Test
+    fun `array-form source (real Jupyter save shape) is joined line by line`() {
+        val notebook = NotebookMapper.toDomain(NotebookJsonCodec.parse(fixture("array_source.ipynb")))
+
+        val cell = notebook.cells.single() as CodeCell
+        assertEquals(
+            "import pandas as pd\ndf = pd.read_csv(\"x.csv\")\ndf.head()",
+            cell.source.text,
+        )
+    }
+
+    @Test
+    fun `array-form source round-trips through save as the equivalent string form`() {
+        val fixedId = NotebookId("test-notebook")
+        val original = NotebookMapper.toDomain(NotebookJsonCodec.parse(fixture("array_source.ipynb")), fixedId)
+
+        // nbformat doesn't require preserving whether source was originally
+        // an array or a string, only the resulting content -- toDto() always
+        // emits the string form (see NotebookMapper.toSourceText()).
+        val roundTripped = NotebookMapper.toDomain(NotebookMapper.toDto(original), fixedId)
+
+        assertEquals(original, roundTripped)
+    }
+
+    @Test
     fun `round-trip through the DTO layer preserves the domain notebook`() {
         val fixedId = NotebookId("test-notebook")
         val original = NotebookMapper.toDomain(NotebookJsonCodec.parse(fixture("outputs.ipynb")), fixedId)

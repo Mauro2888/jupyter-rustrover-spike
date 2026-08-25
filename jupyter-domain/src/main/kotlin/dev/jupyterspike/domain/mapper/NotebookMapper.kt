@@ -21,8 +21,11 @@ import dev.jupyterspike.domain.dto.CellJsonDto
 import dev.jupyterspike.domain.dto.NotebookJsonDto
 import dev.jupyterspike.domain.dto.NotebookParseException
 import dev.jupyterspike.domain.dto.OutputJsonDto
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 
 /**
@@ -51,7 +54,7 @@ object NotebookMapper {
     private fun CellJsonDto.toDomain(): Cell {
         val cellId = CellId(id ?: UUID.randomUUID().toString())
         val cellMetadata = CellMetadata(metadata.toMetadataMap())
-        val cellSource = Source(source)
+        val cellSource = Source(source.toSourceText())
         return when (cellType) {
             "code" -> CodeCell(
                 id = cellId,
@@ -79,7 +82,7 @@ object NotebookMapper {
             cellType = "code",
             id = id.value,
             metadata = metadata.values.toJsonObject(),
-            source = source.text,
+            source = JsonPrimitive(source.text),
             outputs = outputs.map { it.toDto() },
             executionCount = executionCount?.value,
         )
@@ -88,7 +91,7 @@ object NotebookMapper {
             cellType = "markdown",
             id = id.value,
             metadata = metadata.values.toJsonObject(),
-            source = source.text,
+            source = JsonPrimitive(source.text),
             attachments = attachments.toAttachmentsJson(),
         )
 
@@ -96,7 +99,7 @@ object NotebookMapper {
             cellType = "raw",
             id = id.value,
             metadata = metadata.values.toJsonObject(),
-            source = source.text,
+            source = JsonPrimitive(source.text),
         )
     }
 
@@ -136,6 +139,22 @@ object NotebookMapper {
         )
 
         is ErrorOutput -> OutputJsonDto(outputType = "error", ename = name, evalue = value, traceback = traceback)
+    }
+
+    /**
+     * nbformat's `source` is either a single string or a JSON array of
+     * per-line strings. Per the nbformat 4 spec, each line in the array form
+     * already carries its own trailing line ending (if any) except the last
+     * one -- there is no implicit separator to reinsert, so a plain
+     * concatenation is correct, not `joinToString("\n")`.
+     *
+     * Output always uses the string form (see toDto() above): nbformat does
+     * not require preserving which form a cell was originally read as, only
+     * the resulting content -- there's no "was an array" bit worth keeping.
+     */
+    private fun JsonElement.toSourceText(): String = when (this) {
+        is JsonArray -> joinToString("") { it.jsonPrimitive.content }
+        else -> jsonPrimitive.content
     }
 
     /** mimetype -> content, content assumed to be a plain JSON string per mimetype (matches our fixtures). */
