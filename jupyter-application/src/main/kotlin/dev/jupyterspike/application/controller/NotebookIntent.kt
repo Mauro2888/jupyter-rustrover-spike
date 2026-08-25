@@ -30,10 +30,17 @@ sealed interface NotebookIntent {
      * through [dev.jupyterspike.application.usecase.UpdateCellSource] (that
      * use case round-trips through the repository -- load, mutate, save --
      * which would mean a VFS write on every debounced keystroke; see
-     * [NotebookController.handleUpdateSource]). Persisting -- an explicit
-     * Save step -- is a separate follow-up, not part of this change.
+     * [NotebookController.handleUpdateSource]). Persisting is a separate,
+     * explicit step: [Save].
      */
     data class UpdateSource(val cellId: CellId, val source: Source) : NotebookIntent
+
+    /**
+     * Persists [NotebookUiState.notebook] as it currently stands via
+     * [dev.jupyterspike.application.usecase.SaveNotebook] and clears
+     * [NotebookUiState.isDirty]. See [NotebookController.handleSave].
+     */
+    data object Save : NotebookIntent
 
     data object Interrupt : NotebookIntent
     data class StartKernel(val spec: KernelSpec) : NotebookIntent

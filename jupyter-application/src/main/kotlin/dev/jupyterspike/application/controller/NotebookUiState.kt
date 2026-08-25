@@ -46,4 +46,22 @@ data class NotebookUiState(
     val selectedCell: CellId?,
     val executingCells: Set<CellId>,
     val kernelState: KernelUiState,
+    /**
+     * True once [notebook] has an edit (via [NotebookIntent.UpdateSource])
+     * that hasn't gone through [NotebookIntent.Save] yet -- what
+     * [dev.jupyterspike.platform.editor.JupyterFileEditor.isModified] reports
+     * to the IDE (asterisk/tab-close warning) and what gates whether an
+     * external on-disk change is safe to silently reload. See
+     * [NotebookController.handleUpdateSource]/[NotebookController.handleSave].
+     */
+    val isDirty: Boolean = false,
+    /**
+     * Bumped by [NotebookController.handleSave] each time a save actually
+     * completes -- lets a caller (JupyterFileEditor) detect "one more save
+     * finished" via `state.first { it.saveVersion != before }` even when
+     * [isDirty] was already false before the save (e.g. Save with no pending
+     * edits), where `state.first { !it.isDirty }` would resolve immediately
+     * against the *old* value and never actually observe this save.
+     */
+    val saveVersion: Int = 0,
 )

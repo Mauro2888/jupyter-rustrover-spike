@@ -60,7 +60,7 @@ class NotebookControllerTest {
     }
 
     @Test
-    fun `UpdateSource updates only the targeted cell, in memory, without touching the repository`() {
+    fun `UpdateSource updates only the targeted cell, in memory, and marks the notebook dirty`() {
         val notebook = notebookWith(codeCell(cellA, "old-a"), codeCell(cellB, "old-b"))
         val repository = FakeNotebookRepository(seed = listOf(notebook))
         val controller = NotebookController(notebook, FakeKernelGateway(), repository)
@@ -70,17 +70,23 @@ class NotebookControllerTest {
         // Synchronous, like SelectCell -- no await needed, and the point of
         // this test: UpdateSource must never touch the repository (that
         // would be a VFS write on every debounced keystroke, see
-        // NotebookController.handleUpdateSource's doc comment). Persisting
-        // is an explicit, separate step -- a follow-up, not part of this
-        // change.
+        // NotebookController.handleUpdateSource's doc comment).
         val state = controller.state.value
         assertEquals("new-b", state.notebook.cellSource(cellB))
         assertEquals("old-a", state.notebook.cellSource(cellA))
-        assertTrue(repository.saveCalls.isEmpty()) { "UpdateSource must not persist" }
+        assertTrue(state.isDirty)
+        assertTrue(repository.saveCalls.isEmpty()) { "UpdateSource must not persist -- that's Save's job" }
     }
 
     @Test
-    fun `UpdateSource with the cell's current source is a no-op`() {
+    fun `UpdateSource with the cell's current source is a no-op -- the recursion guard`() {
+        // This is the guard the reload-from-disk path depends on: pushing
+        // reloaded text into a cell's Editor fires that Editor's own
+        // DocumentListener, which schedules this same intent with the text
+        // that was just written -- i.e. always identical to what's already
+        // here. Without this no-op check that dispatch would still flip
+        // isDirty back to true right after a reload that's supposed to leave
+        // the notebook clean.
         val notebook = notebookWith(codeCell(cellA, "same"))
         val repository = FakeNotebookRepository(seed = listOf(notebook))
         val controller = NotebookController(notebook, FakeKernelGateway(), repository)
@@ -93,12 +99,41 @@ class NotebookControllerTest {
         // installs the block's return value, even if it's structurally
         // equal to the old one (StateFlow's conflation only affects whether
         // *collectors* observe the emission, not whether a fresh instance
-        // replaces .value). Asserting identity is what actually proves
-        // handleUpdateSource returned before calling update{}.
+        // replaces .value) -- so a `.copy(notebook = current)` without this
+        // guard would still be a distinct instance, just not a distinct
+        // *value*, and .isDirty could still flip. Asserting identity is what
+        // actually proves handleUpdateSource returned before calling update{}.
         assertTrue(stateBefore === controller.state.value) {
             "expected the state instance to be untouched by a no-op UpdateSource"
         }
         assertTrue(repository.saveCalls.isEmpty())
+    }
+
+    @Test
+    fun `Save persists the current in-memory notebook and clears dirty`() = runBlocking {
+        val notebook = notebookWith(codeCell(cellA, "old"))
+        val repository = FakeNotebookRepository(seed = listOf(notebook))
+        val controller = NotebookController(notebook, FakeKernelGateway(), repository)
+        controller.dispatch(NotebookIntent.UpdateSource(cellA, Source("new")))
+        assertTrue(controller.state.value.isDirty)
+
+        controller.dispatch(NotebookIntent.Save)
+
+        val state = controller.awaitState { !it.isDirty }
+        assertEquals("new", repository.saveCalls.single().cellSource(cellA))
+        assertEquals(1, state.saveVersion)
+    }
+
+    @Test
+    fun `Save with nothing dirty still persists and bumps saveVersion`() = runBlocking {
+        val notebook = notebookWith(codeCell(cellA, "1"))
+        val repository = FakeNotebookRepository(seed = listOf(notebook))
+        val controller = NotebookController(notebook, FakeKernelGateway(), repository)
+
+        controller.dispatch(NotebookIntent.Save)
+
+        controller.awaitState { it.saveVersion == 1 }
+        assertEquals(1, repository.saveCalls.size)
     }
 
     @Test

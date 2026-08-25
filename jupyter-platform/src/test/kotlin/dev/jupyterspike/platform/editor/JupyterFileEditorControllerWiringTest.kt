@@ -1,6 +1,7 @@
 package dev.jupyterspike.platform.editor
 
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.testFramework.junit5.TestApplication
@@ -15,6 +16,7 @@ import dev.jupyterspike.application.kernel.KernelSpec
 import dev.jupyterspike.application.usecase.LoadNotebook
 import dev.jupyterspike.domain.CellId
 import dev.jupyterspike.domain.CodeCell
+import dev.jupyterspike.domain.NotebookId
 import dev.jupyterspike.infrastructure.kernel.JupyterKernelGateway
 import dev.jupyterspike.infrastructure.kernel.PythonInterpreterResolver
 import dev.jupyterspike.platform.repository.IntellijNotebookRepository
@@ -24,11 +26,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * The PR 5/PR 6/PR 3 wiring: this is not a numbered plan PR itself, it's
@@ -139,12 +143,86 @@ class JupyterFileEditorControllerWiringTest {
 
             ApplicationManager.getApplication().invokeAndWait { "0".forEach { view.typeForTest(it) } }
 
-            waitUntil(timeoutMs = 2_000) {
-                (controller.state.value.notebook.cells.single { it.id == CELL_ID } as CodeCell).source.text == "1 + 10"
-            }
+            val state = runBlocking { withTimeout(2_000) { controller.state.first { it.isDirty } } }
+            assertEquals("1 + 10", (state.notebook.cells.single { it.id == CELL_ID } as CodeCell).source.text)
         } finally {
             Disposer.dispose(editor)
         }
+    }
+
+    @Test
+    fun `isModified tracks the controller's dirty state and fires PROP_MODIFIED on transitions`() {
+        val gateway = FakeKernelGateway()
+        val editor = editorFor(gateway, json = codeCellJson("1 + 1"))
+        try {
+            waitForLoad(editor)
+            assertTrue(!editor.isModified) { "freshly loaded, unedited notebook must not be modified" }
+
+            val fired = CopyOnWriteArrayList<Boolean>()
+            editor.addPropertyChangeListener { evt ->
+                if (evt.propertyName == FileEditor.getPropModified()) fired += evt.newValue as Boolean
+            }
+
+            val view = checkNotNull(editor.notebookPanel?.codeCellViews?.get(CELL_ID))
+            ApplicationManager.getApplication().invokeAndWait { "9".forEach { view.typeForTest(it) } }
+            waitUntil(timeoutMs = 2_000) { editor.isModified }
+            assertTrue(true in fired) { "expected a PROP_MODIFIED(true) event, got: $fired" }
+
+            editor.saveNotebook()
+            waitUntil(timeoutMs = 5_000) { !editor.isModified }
+            assertTrue(false in fired) { "expected a PROP_MODIFIED(false) event after Save, got: $fired" }
+        } finally {
+            Disposer.dispose(editor)
+        }
+    }
+
+    @Test
+    fun `Save persists an edit to disk -- an independent re-read sees the new content`() {
+        val gateway = FakeKernelGateway()
+        val editor = editorFor(gateway, json = codeCellJson("1 + 1"))
+        try {
+            waitForLoad(editor)
+            val view = checkNotNull(editor.notebookPanel?.codeCellViews?.get(CELL_ID))
+            val controller = checkNotNull(editor.controller)
+
+            ApplicationManager.getApplication().invokeAndWait { "9".forEach { view.typeForTest(it) } }
+            runBlocking { withTimeout(2_000) { controller.state.first { it.isDirty } } }
+            assertEquals("1 + 19", view.currentSource)
+
+            editor.saveNotebook()
+            runBlocking { withTimeout(5_000) { controller.state.first { !it.isDirty } } }
+
+            // Independent re-read through a brand new repository instance,
+            // bypassing this editor/controller entirely -- proves the write
+            // actually landed on disk (and that what's there is valid
+            // nbformat JSON, since LoadNotebook would throw otherwise), not
+            // just that saveNotebook() didn't throw.
+            val reopened = runBlocking { LoadNotebook(IntellijNotebookRepository())(NotebookId(editor.file.path)) }
+            assertEquals("1 + 19", (reopened.cells.single { it.id == CELL_ID } as CodeCell).source.text)
+        } finally {
+            Disposer.dispose(editor)
+        }
+    }
+
+    @Test
+    fun `dispose with unsaved changes does not throw and never touches the file on disk`() {
+        val gateway = FakeKernelGateway()
+        val editor = editorFor(gateway, json = codeCellJson("1 + 1"))
+        waitForLoad(editor)
+        val view = checkNotNull(editor.notebookPanel?.codeCellViews?.get(CELL_ID))
+        val controller = checkNotNull(editor.controller)
+
+        ApplicationManager.getApplication().invokeAndWait { "9".forEach { view.typeForTest(it) } }
+        runBlocking { withTimeout(2_000) { controller.state.first { it.isDirty } } }
+
+        // The real assertion: this must not throw, and per the "no VFS
+        // writes on every keystroke"/never-silently-persist-unsaved-work
+        // design, there is nothing here that would ever write to disk on
+        // dispose either.
+        Disposer.dispose(editor)
+
+        val onDisk = runBlocking { LoadNotebook(IntellijNotebookRepository())(NotebookId(editor.file.path)) }
+        assertEquals("1 + 1", (onDisk.cells.single { it.id == CELL_ID } as CodeCell).source.text)
     }
 
     @Test

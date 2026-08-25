@@ -1,5 +1,8 @@
 package dev.jupyterspike.platform.editor
 
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorState
@@ -35,6 +38,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.BorderLayout
 import java.beans.PropertyChangeListener
+import java.beans.PropertyChangeSupport
 import java.io.Closeable
 import javax.swing.JButton
 import javax.swing.JComponent
@@ -49,16 +53,32 @@ import javax.swing.JPanel
  * a numbered PR in the plan -- it precedes/enables the plan's later PRs
  * (7's JCEF output, 8's streaming reducer), it doesn't follow them.
  *
- * It never touches [VirtualFile] itself; loading goes through [loadNotebook]
- * (jupyter-application) -> [IntellijNotebookRepository] -- see PR 4's "Do
- * not make the UI directly mutate VirtualFile", still true here.
+ * It never touches [VirtualFile] itself; loading and saving go through
+ * [loadNotebook]/`NotebookIntent.Save` (jupyter-application) ->
+ * [IntellijNotebookRepository] -- see PR 4's "Do not make the UI directly
+ * mutate VirtualFile", still true even with editing/saving wired up now.
  *
- * EDITING (closes part of the gap left by PR 5, which built the native
- * Editors but left them unused for editing): a [CodeCellView]'s edits flow
- * to `NotebookIntent.UpdateSource` (debounced, see [CodeCellView]), which
- * mutates [NotebookController]'s in-memory state. Persisting that edit (a
- * dirty flag, an explicit Save) is a separate follow-up, not part of this
- * change -- nothing here writes to [file] yet.
+ * EDITING/SAVING (closes the gap left by PR 4/PR 5: PR 4 planned save
+ * behavior, PR 5 built the native Editors but left them unused for editing;
+ * neither was ever finished): a [CodeCellView]'s edits flow to
+ * `NotebookIntent.UpdateSource` (debounced, see [CodeCellView]), an explicit
+ * **Save Notebook** button dispatches `NotebookIntent.Save`, and
+ * [isModified] reports [dev.jupyterspike.application.controller.NotebookUiState.isDirty]
+ * so the IDE's own modified-indicator/close-tab-with-unsaved-changes
+ * handling see the right thing.
+ *
+ * NOT wired to the IDE's own Ctrl+S/Cmd+S: decompiled bytecode of this
+ * pinned platform's actual default keymap binding (`SaveAll`, not
+ * `SaveDocument` -- verified in `keymaps/$default.xml`) shows it calls
+ * `FileDocumentManager.saveAllDocuments()`, which only touches Documents
+ * registered against a [VirtualFile]. Every [CodeCellView]'s Document is
+ * deliberately NOT VirtualFile-backed (cell content lives in the domain
+ * [dev.jupyterspike.domain.Notebook], not on disk, until Save runs) --
+ * structurally, native Ctrl+S/Cmd+S can never reach this editor's save path.
+ * [saveShortcutAction] below is a best-effort local override riding the same
+ * physical keystroke (`registerCustomShortcutSet` on [rootPanel], scoped to
+ * this editor's focus tree) -- it is NOT guaranteed across all focus states,
+ * unlike the Save Notebook button, which always works.
  *
  * Lazy kernel start: [kernelGateway] is real (JupyterKernelGateway,
  * constructed by [JupyterFileEditorProvider]), so starting it costs a real
@@ -93,6 +113,7 @@ class JupyterFileEditor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val shutdownKernel = ShutdownKernel(kernelGateway)
     private val kernelStartMutex = Mutex()
+    private val changeSupport = PropertyChangeSupport(this)
 
     // internal, not private: tests drive this editor through the same
     // surface production code uses (runCell()) and need to observe
@@ -105,11 +126,24 @@ class JupyterFileEditor(
     internal var notebookPanel: NotebookEditorPanel? = null
         private set
     private var lastKnownKernelId: KernelId? = null
+    private var lastFiredDirty = false
 
     private val kernelStateLabel = JBLabel("Kernel: ${KernelUiState.Idle.label()}")
     private val runAllButton = JButton("Run All").apply { addActionListener { runAllCells() } }
+    private val saveButton = JButton("Save Notebook").apply { addActionListener { saveNotebook() } }
     private val interruptButton = JButton("Interrupt").apply {
         addActionListener { controller?.dispatch(NotebookIntent.Interrupt) }
+    }
+
+    // Best-effort local Ctrl+S/Cmd+S -- see the class doc comment for why
+    // this can never be the *only* way to save. Bound in init{} to whatever
+    // shortcut the active keymap currently resolves for the "SaveAll" action
+    // id (the one Ctrl+S/Cmd+S is actually bound to by default, verified via
+    // decompiled keymap XML -- not "SaveDocument", which is a different,
+    // unbound-by-default action), so this tracks the user's actual keymap
+    // instead of hardcoding a keystroke.
+    private val saveShortcutAction = object : AnAction() {
+        override fun actionPerformed(e: AnActionEvent) = saveNotebook()
     }
 
     private val contentPanel = JPanel(BorderLayout()).apply {
@@ -121,6 +155,7 @@ class JupyterFileEditor(
             JPanel().apply {
                 add(kernelStateLabel)
                 add(runAllButton)
+                add(saveButton)
                 add(interruptButton)
             },
             BorderLayout.NORTH,
@@ -129,6 +164,10 @@ class JupyterFileEditor(
     }
 
     init {
+        ActionManager.getInstance().getAction("SaveAll")?.shortcutSet?.let { shortcuts ->
+            saveShortcutAction.registerCustomShortcutSet(shortcuts, rootPanel, this)
+        }
+
         scope.launch {
             val notebook = try {
                 loadNotebook(NotebookId(file.path))
@@ -175,6 +214,10 @@ class JupyterFileEditor(
         }
     }
 
+    internal fun saveNotebook() {
+        scope.launch { controller?.dispatch(NotebookIntent.Save) }
+    }
+
     private suspend fun ensureKernelStarted() {
         val controller = controller ?: return
         kernelStartMutex.withLock {
@@ -202,6 +245,27 @@ class JupyterFileEditor(
                         view.setRunning(cellId in uiState.executingCells)
                     }
                 }
+
+                // Push-based, not polled: FileEditor.isModified() itself
+                // just reads controller.state.value.isDirty live (see
+                // below), but the IDE's tab-asterisk/close-warning UI only
+                // re-checks isModified() in response to a PROP_MODIFIED
+                // property-change event, not on a timer -- without firing
+                // this, the asterisk would never appear until something else
+                // happened to trigger a re-check.
+                if (uiState.isDirty != lastFiredDirty) {
+                    lastFiredDirty = uiState.isDirty
+                    withContext(Dispatchers.EDT) {
+                        // FileEditor.PROP_MODIFIED is exposed to Java as a
+                        // static `getPropModified()` on the interface itself
+                        // (verified via decompiled bytecode -- no nested
+                        // Companion class exists for this interface in this
+                        // pinned build), which Kotlin does not surface as a
+                        // `FileEditor.PROP_MODIFIED` property reference --
+                        // call the accessor directly instead.
+                        changeSupport.firePropertyChange(FileEditor.getPropModified(), !uiState.isDirty, uiState.isDirty)
+                    }
+                }
             }
         }
         scope.launch {
@@ -226,16 +290,11 @@ class JupyterFileEditor(
     override fun getState(level: FileEditorStateLevel): FileEditorState = FileEditorState.INSTANCE
     override fun setState(state: FileEditorState) {}
 
-    // Not yet true even after an edit -- there is no dirty flag/Save wired up
-    // yet, that's a separate follow-up. isModified() must become real before
-    // that follow-up ships, otherwise the IDE would let a tab with unsaved
-    // in-memory edits close without warning.
-    override fun isModified(): Boolean = false
+    override fun isModified(): Boolean = controller?.state?.value?.isDirty ?: false
     override fun isValid(): Boolean = file.isValid
 
-    // No event to fire yet either -- see isModified()'s comment.
-    override fun addPropertyChangeListener(listener: PropertyChangeListener) {}
-    override fun removePropertyChangeListener(listener: PropertyChangeListener) {}
+    override fun addPropertyChangeListener(listener: PropertyChangeListener) = changeSupport.addPropertyChangeListener(listener)
+    override fun removePropertyChangeListener(listener: PropertyChangeListener) = changeSupport.removePropertyChangeListener(listener)
 
     override fun getFile(): VirtualFile = file
 

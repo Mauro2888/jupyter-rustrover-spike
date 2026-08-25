@@ -6,6 +6,7 @@ import dev.jupyterspike.application.kernel.KernelGateway
 import dev.jupyterspike.application.kernel.KernelId
 import dev.jupyterspike.application.usecase.ExecuteCell as ExecuteCellUseCase
 import dev.jupyterspike.application.usecase.InterruptKernel
+import dev.jupyterspike.application.usecase.SaveNotebook
 import dev.jupyterspike.application.usecase.StartKernel as StartKernelUseCase
 import dev.jupyterspike.domain.Cell
 import dev.jupyterspike.domain.CellId
@@ -64,6 +65,7 @@ class NotebookController(
     private val executeCell = ExecuteCellUseCase(kernelGateway)
     private val startKernel = StartKernelUseCase(kernelGateway)
     private val interruptKernel = InterruptKernel(kernelGateway)
+    private val saveNotebook = SaveNotebook(notebookRepository)
 
     private val _state = MutableStateFlow(
         NotebookUiState(
@@ -107,6 +109,9 @@ class NotebookController(
             is NotebookIntent.UpdateSource ->
                 handleUpdateSource(intent)
 
+            is NotebookIntent.Save ->
+                scope.launch { handleSave() }
+
             is NotebookIntent.ExecuteCell ->
                 scope.launch { executeOneCell(intent.cellId) }
 
@@ -126,20 +131,27 @@ class NotebookController(
     }
 
     /**
-     * Pure state mutation, no repository call -- edits live only in
-     * [NotebookUiState.notebook] until an explicit persist step (a
-     * follow-up, not part of this change) -- see [NotebookIntent.UpdateSource].
+     * Pure state mutation, no repository call -- see [NotebookIntent.UpdateSource].
      * Synchronous like [NotebookIntent.SelectCell], not `scope.launch`, for
      * the same reason: nothing here suspends.
      *
-     * The no-op guard (skip entirely if [Source] is unchanged) matters for
-     * more than performance: a future reload-from-disk path (a native
-     * [dev.jupyterspike.platform.editor.CodeCellView] pushing its own current
-     * text back through this same intent, e.g. after a programmatic
-     * overwrite) would otherwise dispatch UpdateSource with the exact text
-     * that's already here, and this is what makes that a true no-op instead
-     * of a pointless (or, once state tracks more than just `notebook`,
-     * actively wrong) state update.
+     * The no-op guard (skip entirely if [Source] is unchanged) is the
+     * recursion breaker this whole feature depends on: the platform layer
+     * (JupyterFileEditor) pushes reloaded-from-disk text into a cell's native
+     * Editor via [dev.jupyterspike.platform.editor.CodeCellView.setSource],
+     * which fires that Editor's own DocumentListener, which schedules this
+     * same intent with the text that was *just* written -- i.e. always
+     * identical to what's already in [NotebookUiState.notebook] for that
+     * cell. Without this guard that dispatch would still go through,
+     * needlessly flip [NotebookUiState.isDirty] back to true right after a
+     * reload that's supposed to leave the notebook clean, and (had
+     * [dev.jupyterspike.platform.editor.CodeCellView.setSource] not also had
+     * its own suppression flag as a second, independent guard) could round-trip
+     * back into the Editor again. [Notebook]/[Cell] are data classes, so
+     * `it.copy(notebook = current)` below would also be filtered by
+     * [MutableStateFlow]'s own conflation even without this check -- but
+     * relying on that alone would still flip [NotebookUiState.isDirty],
+     * which is exactly the bug this guard exists to prevent.
      */
     private fun handleUpdateSource(intent: NotebookIntent.UpdateSource) {
         val current = _state.value.notebook
@@ -149,13 +161,18 @@ class NotebookController(
         val updated = current.copy(
             cells = current.cells.map { c -> if (c.id == intent.cellId) c.withSource(intent.source) else c },
         )
-        _state.update { it.copy(notebook = updated) }
+        _state.update { it.copy(notebook = updated, isDirty = true) }
     }
 
     private fun Cell.withSource(source: Source): Cell = when (this) {
         is CodeCell -> copy(source = source)
         is MarkdownCell -> copy(source = source)
         is RawCell -> copy(source = source)
+    }
+
+    private suspend fun handleSave() {
+        saveNotebook(_state.value.notebook)
+        _state.update { it.copy(isDirty = false, saveVersion = it.saveVersion + 1) }
     }
 
     /**
