@@ -16,8 +16,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
@@ -69,6 +72,21 @@ class NotebookController(
     )
     val state: StateFlow<NotebookUiState> = _state.asStateFlow()
 
+    // TEMPORARY, pre-PR-8 escape hatch: applying Stream/Result/Error onto the
+    // Cell itself needs a real streaming reducer (porting plan, PR 8) that
+    // this PR doesn't build. Something still has to let a caller show raw
+    // output *now* (this is what wires the native cell editors, PR 5, to
+    // this controller for the first time) without that caller re-invoking
+    // ExecuteCell itself and running the code twice, and without this
+    // controller reaching into IntelliJ Editor/Swing to render anything --
+    // that would break the zero-platform-dependency rule this class exists
+    // to satisfy. A side-channel SharedFlow of the same events already
+    // flowing through handleExecuteCell's collect is the smallest change
+    // that avoids both: the platform layer gets what it needs, this
+    // controller's only IntelliJ-facing surface stays these two Flows.
+    private val _events = MutableSharedFlow<Pair<CellId, ExecutionEvent>>(extraBufferCapacity = 64)
+    val events: SharedFlow<Pair<CellId, ExecutionEvent>> = _events.asSharedFlow()
+
     fun dispatch(intent: NotebookIntent) {
         when (intent) {
             is NotebookIntent.SelectCell ->
@@ -116,6 +134,8 @@ class NotebookController(
 
         try {
             executeCell(kernelId, ExecuteRequest(code = cell.source.text)).collect { event ->
+                _events.emit(intent.cellId to event)
+
                 // Applying Stream/DisplayData/Result/Started output onto the
                 // Cell itself is streaming wiring for a later PR (see this
                 // package's doc comments) -- only the KernelDied signal

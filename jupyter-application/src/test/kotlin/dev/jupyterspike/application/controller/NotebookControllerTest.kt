@@ -5,6 +5,7 @@ import dev.jupyterspike.application.fake.FakeNotebookRepository
 import dev.jupyterspike.application.kernel.ExecuteRequest
 import dev.jupyterspike.application.kernel.KernelGateway
 import dev.jupyterspike.application.kernel.KernelId
+import dev.jupyterspike.application.kernel.ExecutionEvent
 import dev.jupyterspike.application.kernel.KernelMessage
 import dev.jupyterspike.application.kernel.KernelSpec
 import dev.jupyterspike.domain.CellId
@@ -15,10 +16,13 @@ import dev.jupyterspike.domain.NotebookId
 import dev.jupyterspike.domain.NotebookMetadata
 import dev.jupyterspike.domain.Source
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -111,6 +115,40 @@ class NotebookControllerTest {
             while (gateway.interruptCalls.isEmpty()) delay(5)
         }
         assertEquals(listOf(FAKE_KERNEL_ID), gateway.interruptCalls)
+    }
+
+    @Test
+    fun `events emits every raw ExecutionEvent tagged with its cellId`() = runBlocking {
+        val gateway = FakeKernelGateway(
+            messages = listOf(KernelMessage.Stream("stdout", "hi\n"), KernelMessage.Idle),
+        )
+        val controller = readyController(gateway, notebookWith(codeCell(cellA, "print('hi')")))
+
+        // events is a plain SharedFlow, no replay -- a collector launched
+        // with the default (dispatched) start could still be sitting in its
+        // dispatcher's queue when ExecuteCell's events fire on the
+        // controller's own scope, and miss all of them. onSubscription{} +
+        // UNDISPATCHED guarantees this collector is actually attached before
+        // dispatch() below returns, not just "launched".
+        val collected = mutableListOf<Pair<CellId, ExecutionEvent>>()
+        val subscribed = CompletableDeferred<Unit>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.events.onSubscription { subscribed.complete(Unit) }.collect { collected += it }
+        }
+        subscribed.await()
+
+        controller.dispatch(NotebookIntent.ExecuteCell(cellA))
+        controller.awaitState { cellA !in it.executingCells }
+        collector.cancel()
+
+        assertEquals(
+            listOf(
+                cellA to ExecutionEvent.Started,
+                cellA to ExecutionEvent.Stream("stdout", "hi\n"),
+                cellA to ExecutionEvent.Completed,
+            ),
+            collected,
+        )
     }
 
     /**
