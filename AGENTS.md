@@ -60,9 +60,26 @@ un bug, ma un problema di discoverability da tenere presente: chi apre un
 `.ipynb` per la prima volta vede di default la tab del plugin bundled, non
 la nostra. Non risolto, solo annotato.
 
+**Link cliccabili nell'output + Run All (non una PR numerata del piano)**:
+due funzionalità mirate al caso d'uso reale di questi notebook (dataset,
+log, risposte di API esterne -- testo con URL, non grafici o HTML ricco),
+scelte apposta al posto di anticipare PR 7. `CodeCellView` ora usa un
+`JEditorPane` HTML al posto della `JTextArea` per rendere cliccabili gli
+URL `http`/`https` nell'output; qualunque altro schema (`javascript:`,
+`file:`, `data:`...) resta testo semplice sia al rendering sia -- seconda
+barriera indipendente -- al click, perché l'output viene da un kernel/API
+esterno non fidato. `NotebookIntent.ExecuteAll` (nuovo) esegue tutte le
+CodeCell in ordine, una alla volta, fermandosi alla prima che produce un
+errore (`stop_on_error`, comportamento di default di Jupyter, esplicitato
+nel codice invece che lasciato implicito); Interrupt durante Run All
+cancella l'intera sequenza (`NotebookController.runAllJob`), non solo la
+cella in corso.
+
 Prossimo passo pianificato: PR 7 (rendering JCEF -- prima superficie con
 contenuto non fidato, HTML/JS del notebook, primo requisito di sicurezza
-esplicito del piano).
+esplicito del piano). Rimandata di proposito anche dopo queste due
+funzionalità: il link cliccabile copre il caso d'uso reale di questi
+notebook senza bisogno di aprire quella superficie.
 
 Debiti di concorrenza risolti finora, entrambi dello stesso tipo (un
 thread monopolizzato da un loop bloccante che affama un altro task sullo

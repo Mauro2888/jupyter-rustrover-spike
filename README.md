@@ -64,19 +64,42 @@ bundla anche un suo plugin Jupyter che accetta `.ipynb`, quindi vedrai due
 tab, vedi "Punti fragili noti"):
 
 - editor nativo IntelliJ per ogni cella di codice (non testo semplice)
-- bottone **Run** per cella, **Interrupt** a livello di notebook
-- kernel avviato lazy al primo Run/Interrupt, mai all'apertura del file
+- bottone **Run** per cella, **Run All** ed **Interrupt** a livello di
+  notebook
+- kernel avviato lazy al primo Run/Run All/Interrupt, mai all'apertura del
+  file
 - indicatore minimale di "sta eseguendo" per cella
 - un'area di output MINIMALE ed ESPLICITAMENTE TEMPORANEA sotto ogni cella
-  (testo grezzo, nessuna formattazione -- sostituita dal renderer JCEF in
-  PR 7, non incrementalmente)
+  (testo grezzo, sostituita dal renderer JCEF in PR 7, non
+  incrementalmente) -- l'unica formattazione applicata è il riconoscimento
+  di URL `http`/`https`, resi cliccabili; vedi "Link nell'output" sotto
+- **Run All**: esegue tutte le CodeCell del notebook in ordine, una alla
+  volta, fermandosi alla prima che produce un errore (`stop_on_error`,
+  comportamento di default di Jupyter, non una scelta arbitraria di questo
+  spike). Interrupt durante Run All ferma l'intera sequenza, non solo la
+  cella in corso.
+
+### Link nell'output
+
+Gli output di questi notebook (dataset reali, log, risposte di API esterne)
+sono spesso testo con URL, non grafici o HTML ricco -- da qui la scelta di
+rendere cliccabili gli URL nell'area di output invece di anticipare JCEF
+(rimandato, PR 7, vedi sotto). Solo `http`/`https` diventano link cliccabili;
+qualunque altro schema (`javascript:`, `file:`, `data:`, ecc.) resta testo
+semplice, sia in fase di rendering sia -- come controllo indipendente,
+seconda barriera -- al momento del click, perché l'output arriva da un
+kernel/API esterno che questo plugin non controlla.
 
 ## Cosa NON fa (di proposito)
 
 - editing di cella collegato al salvataggio (`UpdateCellSource` esiste come
   use case ma non è ancora agganciato a un'azione UI)
 - salvataggio verso `.ipynb`
-- rendering JCEF (le immagini sono solo contate, non mostrate)
+- rendering JCEF (le immagini sono solo contate, non mostrate) -- rimandato
+  di proposito anche oltre queste due funzionalità: gli output di questi
+  notebook sono testo con URL, non grafici o HTML ricco, quindi il link
+  cliccabile copre il caso d'uso reale senza bisogno di aprire la prima
+  superficie di contenuto non fidato (HTML/JS) del piano
 - output applicato alla `Cell` nel dominio (lo stream esiste, ma non tocca
   ancora il modello -- è un reducer vero, PR 8)
 
