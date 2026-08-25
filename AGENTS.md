@@ -29,14 +29,20 @@ Kotlin/IntelliJ Platform, senza server Jupyter, che si sta trasformando nel
 porting completo un modulo alla volta (`jupyter-jetbrains-porting-plan.md`).
 Ad oggi: `jupyter-domain` (modello notebook, PR 1), `jupyter-application`
 (porta `KernelGateway`, use case, PR 2), `jupyter-infrastructure`
-(`JupyterKernelGateway` su ZMQ reale, PR 3) più il modulo plugin
-(`JupyterToolWindowFactory`, unico con dipendenza IntelliJ Platform). Fa:
-avvio kernel, invio `execute_request`, streaming di `ExecutionEvent` via
-`Flow`, in una ToolWindow minimale. Non fa ancora: parsing `.ipynb` collegato
-all'editor, editor nativo per celle, rendering JCEF, persistenza (PR 4+).
+(`JupyterKernelGateway` su ZMQ reale, PR 3), `jupyter-platform`
+(`IntellijNotebookRepository` + `JupyterFileEditorProvider`, PR 4) più il
+modulo plugin root, che ora bundla anche `jupyter-platform` oltre a
+`JupyterToolWindowFactory` -- entrambi i soli moduli con dipendenza IntelliJ
+Platform. Fa: avvio kernel, invio `execute_request`, streaming di
+`ExecutionEvent` via `Flow` in una ToolWindow minimale, apertura di `.ipynb`
+in un editor placeholder read-only (lista celle/source). Non fa ancora:
+editor nativo per celle, rendering JCEF, editing/salvataggio da UI (PR 5+).
 
-Prossimo passo pianificato: PR 4 (`.ipynb` FileEditorProvider). Il debito
+Prossimo passo pianificato: PR 5 (editor nativo per code cell). Il debito
 storico sullo `Thread.sleep(300)` del late-joiner SUB è stato risolto in
 PR 3 con un handshake `kernel_info_request`/reply reale (vedi README,
 sezione "Punti fragili noti", e commento in
-`JupyterKernelGateway.awaitKernelInfoReply()`).
+`JupyterKernelGateway.awaitKernelInfoReply()`). Un secondo bug di
+concorrenza analogo (thread dell'ioDispatcher monopolizzato da un poll loop
+bloccante) impediva a `interrupt()` di essere mai inviato durante un ciclo
+infinito -- risolto isolando `control` su un dispatcher/thread dedicato.
