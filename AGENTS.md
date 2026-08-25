@@ -75,9 +75,47 @@ nel codice invece che lasciato implicito); Interrupt durante Run All
 cancella l'intera sequenza (`NotebookController.runAllJob`), non solo la
 cella in corso.
 
+**Editing e salvataggio delle celle (non una PR numerata del piano; chiude
+il buco lasciato aperto da PR 4/PR 5)**: PR 4 pianificava il salvataggio
+("save behavior is deterministic", "no VFS writes on every keystroke") ma
+non l'ha mai implementato; PR 5 ha creato gli Editor nativi per le
+CodeCell ma li ha lasciati senza editing collegato. Tre pezzi, tre commit:
+
+1. Editing: `CodeCellView` ha un `DocumentListener` con debounce (400ms di
+   inattività, non su perdita di focus -- Run/Run All/Interrupt sono
+   bottoni della toolbar raggiungibili senza mai lasciare il focus
+   dell'Editor) che dispatcha `NotebookIntent.UpdateSource`.
+   `NotebookController.handleUpdateSource` è mutazione pura in memoria
+   (mai `UpdateCellSource`, che farebbe load+save sul repository a ogni
+   chiamata) con un guard esplicito no-op se il source non cambia --
+   il guard anti-ricorsione su cui si basa il punto 3.
+2. Dirty flag + Save: `NotebookUiState.isDirty` (true dopo `UpdateSource`,
+   false dopo `NotebookIntent.Save`, nuovo) e `saveVersion` (contatore, per
+   distinguere "niente da salvare" da "salvataggio appena completato").
+   `JupyterFileEditor.isModified()` ora legge `isDirty` davvero e
+   spinge `PROP_MODIFIED` sulle transizioni. **Non collegato a Ctrl+S/Cmd+S
+   nativo**: decompilato il bytecode dell'azione a cui questa piattaforma
+   lega davvero quella scorciatoia di default (`SaveAll`, non
+   `SaveDocument` -- verificato in `keymaps/$default.xml`) e chiama solo
+   `FileDocumentManager.saveAllDocuments()`, che tocca solo `Document`
+   registrati su un `VirtualFile`: quelli delle CodeCell non lo sono mai,
+   di proposito. Bottone "Save Notebook" esplicito come meccanismo
+   garantito; uno shortcut locale legato dinamicamente allo stesso tasto
+   risolto dalla keymap attiva è un secondo tentativo best-effort.
+3. Modifiche esterne: un `BulkFileListener` su `VirtualFileManager.VFS_CHANGES`
+   ricarica il notebook se il `.ipynb` cambia fuori dall'IDE e non ci sono
+   modifiche locali pendenti (altrimenti avvisa, non sovrascrive mai in
+   silenzio); un cambiamento strutturale del file (celle
+   aggiunte/rimosse/riordinate) resta esplicitamente fuori scope, avvisato
+   anziché ignorato -- `NotebookEditorPanel` costruisce le cell view una
+   volta sola (PR 5) e non c'è dove mettere una cella nuova.
+
+Fuori scope, dichiarato: editing strutturale delle celle (serve prima una
+UI per farlo) ed editing di celle markdown/raw.
+
 Prossimo passo pianificato: PR 7 (rendering JCEF -- prima superficie con
 contenuto non fidato, HTML/JS del notebook, primo requisito di sicurezza
-esplicito del piano). Rimandata di proposito anche dopo queste due
+esplicito del piano). Rimandata di proposito anche dopo queste
 funzionalità: il link cliccabile copre il caso d'uso reale di questi
 notebook senza bisogno di aprire quella superficie.
 

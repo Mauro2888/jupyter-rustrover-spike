@@ -78,6 +78,16 @@ tab, vedi "Punti fragili noti"):
   comportamento di default di Jupyter, non una scelta arbitraria di questo
   spike). Interrupt durante Run All ferma l'intera sequenza, non solo la
   cella in corso.
+- **editing del source delle CodeCell**, collegato al notebook in memoria
+  (debounce di 400ms, non un dispatch per ogni carattere)
+- **Save Notebook** (bottone esplicito) persiste su disco; il notebook
+  risulta "modificato" per l'IDE finché non si salva. Ctrl+S/Cmd+S nativo
+  NON arriva al salvataggio (vedi "Salvataggio" sotto) -- uno shortcut
+  locale allo stesso tasto della keymap è un tentativo best-effort, il
+  bottone è l'unico meccanismo garantito
+- se il `.ipynb` cambia fuori dall'IDE, viene ricaricato automaticamente
+  quando non ci sono modifiche locali in sospeso; se ce ne sono, non viene
+  sovrascritto -- compare un avviso invece
 
 ### Link nell'output
 
@@ -90,13 +100,31 @@ semplice, sia in fase di rendering sia -- come controllo indipendente,
 seconda barriera -- al momento del click, perché l'output arriva da un
 kernel/API esterno che questo plugin non controlla.
 
+### Salvataggio
+
+Il Ctrl+S/Cmd+S di default dell'IDE non arriva al salvataggio del
+notebook: l'azione a cui questa piattaforma pinnata lega davvero quella
+scorciatoia (`SaveAll`, verificato decompilando il bytecode e la keymap
+di default, non `SaveDocument` come si potrebbe assumere) chiama
+`FileDocumentManager.saveAllDocuments()`, che salva solo `Document`
+registrati su un `VirtualFile` -- quelli delle CodeCell non lo sono mai,
+di proposito (il source vive nel modello di dominio, non su disco, finché
+non si salva esplicitamente). Il bottone **Save Notebook** è quindi
+l'unico meccanismo di salvataggio garantito; uno shortcut locale legato
+dinamicamente allo stesso tasto della keymap attiva è un secondo
+tentativo, best-effort, non una garanzia.
+
 ## Cosa NON fa (di proposito)
 
-- editing di cella collegato al salvataggio (`UpdateCellSource` esiste come
-  use case ma non è ancora agganciato a un'azione UI)
-- salvataggio verso `.ipynb`
+- editing strutturale delle celle (aggiungere/eliminare/riordinare) --
+  serve prima una UI per farlo
+- editing di celle markdown/raw (solo le CodeCell sono editabili)
+- ricaricare un notebook modificato esternamente in modo strutturale
+  (celle aggiunte/rimosse/riordinate fuori dall'IDE) -- mostra un avviso
+  invece, `NotebookEditorPanel` costruisce le cell view una volta sola e
+  non c'è dove mettere una cella nuova
 - rendering JCEF (le immagini sono solo contate, non mostrate) -- rimandato
-  di proposito anche oltre queste due funzionalità: gli output di questi
+  di proposito anche oltre queste funzionalità: gli output di questi
   notebook sono testo con URL, non grafici o HTML ricco, quindi il link
   cliccabile copre il caso d'uso reale senza bisogno di aprire la prima
   superficie di contenuto non fidato (HTML/JS) del piano
