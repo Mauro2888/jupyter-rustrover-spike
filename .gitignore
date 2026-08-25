@@ -1,0 +1,12 @@
+.gradle/
+build/
+out/
+.idea/
+*.iml
+.kotlin/
+local.properties
+.intellijPlatform/
+.venv/
+venv/
+env/
+.claude/

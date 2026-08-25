@@ -1,0 +1,25 @@
+<idea-plugin>
+    <id>dev.jupyterspike</id>
+    <name>Jupyter Spike</name>
+    <vendor>jupyterspike</vendor>
+
+    <description><![CDATA[
+        Spike: run Python code against a real Jupyter kernel from inside any
+        IntelliJ-based IDE, without a Jupyter server.
+    ]]></description>
+
+    <!--
+      This is the whole trick for RustRover support: depend ONLY on the base
+      platform module. No com.intellij.modules.python, no lang-specific modules.
+      Anything Python-PSI-aware must go in an optional <depends> with its own
+      config file, so the core stays installable everywhere.
+    -->
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow
+            id="Jupyter Spike"
+            anchor="bottom"
+            factoryClass="dev.jupyterspike.ui.JupyterToolWindowFactory"/>
+    </extensions>
+</idea-plugin>
