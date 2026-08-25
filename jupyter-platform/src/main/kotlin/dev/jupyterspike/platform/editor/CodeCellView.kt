@@ -42,8 +42,16 @@ class CodeCellView(project: Project, cell: CodeCell) : Disposable {
     // or a caller that isn't already EDT-safe) runs from a background
     // thread, releasing here directly would fail exactly like this failed
     // the first time this was written, before invokeAndWait was added.
-    // invokeAndWait runs immediately in place when already called from EDT,
-    // so this is correct from either thread, not just a defensive nicety.
+    //
+    // invokeAndWait does NOT deadlock/throw when already called from EDT --
+    // checked against this pinned build's actual bytecode
+    // (ApplicationImpl.invokeAndWait, ideaIC-2025.1.3), not assumed: it
+    // checks EDT.isCurrentThreadEdt() first and, if true, runs the runnable
+    // immediately in place via runIntendedWriteActionOnCurrentThread() and
+    // returns -- it never waits on itself. (The only throw in that method is
+    // for a caller already holding the read lock, unrelated to this path.)
+    // So this is correct from either thread, not just a defensive nicety --
+    // see JupyterFileEditorProviderTest for a test exercising both.
     override fun dispose() {
         ApplicationManager.getApplication().invokeAndWait {
             EditorFactory.getInstance().releaseEditor(editor)

@@ -1,5 +1,6 @@
 package dev.jupyterspike.platform.editor
 
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.util.Disposer
@@ -110,6 +111,34 @@ class JupyterFileEditorProviderTest {
         val afterDispose = EditorFactory.getInstance().allEditors.toSet()
         assertTrue(ours.none { it in afterDispose }) {
             "editors leaked after dispose: ${ours.filter { it in afterDispose }}"
+        }
+    }
+
+    @Test
+    fun `disposing from the EDT itself does not deadlock`() {
+        val notebookPath = tempDir.resolve("messy.ipynb").also { Files.writeString(it, REAL_WORLD_NOTEBOOK_JSON) }
+        val file = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(notebookPath)!!
+
+        val before = EditorFactory.getInstance().allEditors.toSet()
+        val provider = JupyterFileEditorProvider()
+        val editor = provider.createEditor(project, file)
+        waitForLoad(editor)
+
+        val ours = EditorFactory.getInstance().allEditors.toSet() - before
+        assertEquals(2, ours.size)
+
+        // CodeCellView.dispose() calls invokeAndWait -- calling it FROM the
+        // EDT is exactly the case that deadlocks with a naive
+        // "always invokeAndWait" implementation (waiting on a thread that is
+        // itself blocked waiting). This must complete, not hang, and this
+        // test times out (not just fails) if it ever regresses back to that.
+        ApplicationManager.getApplication().invokeAndWait {
+            Disposer.dispose(editor)
+        }
+
+        val afterDispose = EditorFactory.getInstance().allEditors.toSet()
+        assertTrue(ours.none { it in afterDispose }) {
+            "editors leaked after EDT dispose: ${ours.filter { it in afterDispose }}"
         }
     }
 
