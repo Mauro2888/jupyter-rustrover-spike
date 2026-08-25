@@ -1,0 +1,165 @@
+package dev.jupyterspike.application.controller
+
+import dev.jupyterspike.application.kernel.ExecuteRequest
+import dev.jupyterspike.application.kernel.ExecutionEvent
+import dev.jupyterspike.application.kernel.KernelGateway
+import dev.jupyterspike.application.kernel.KernelId
+import dev.jupyterspike.application.usecase.ExecuteCell as ExecuteCellUseCase
+import dev.jupyterspike.application.usecase.InterruptKernel
+import dev.jupyterspike.application.usecase.StartKernel as StartKernelUseCase
+import dev.jupyterspike.application.usecase.UpdateCellSource
+import dev.jupyterspike.domain.CellId
+import dev.jupyterspike.domain.CodeCell
+import dev.jupyterspike.domain.Notebook
+import dev.jupyterspike.domain.NotebookRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+
+/**
+ * MVI/UDF state holder for one notebook (porting plan, PR 6). Translates
+ * every [NotebookIntent] into the matching jupyter-application use case
+ * (all already existing from PR 2) and folds the result into [state].
+ *
+ * Threading: [dispatch] is called from whatever thread the caller is on --
+ * once the UI is wired up (PR 8+), that will often be EDT. [dispatch] itself
+ * never suspends: it either mutates [state] synchronously (SelectCell, pure
+ * state, no use case involved) or launches onto [scope] and returns
+ * immediately. [scope] is this controller's own
+ * `SupervisorJob() + Dispatchers.Default`, never the caller's -- a slow
+ * kernel round trip must not block whoever called dispatch(), and
+ * Dispatchers.Default (not IO) because the actual blocking work (ZMQ) is
+ * already isolated onto its own thread inside JupyterKernelGateway
+ * (jupyter-infrastructure); nothing this controller does is I/O-blocking on
+ * the calling thread. SupervisorJob so one intent's failure (e.g. a gateway
+ * exception) can't cancel a sibling intent's in-flight coroutine -- see the
+ * concurrent-execution test.
+ *
+ * [close] cancels [scope] and waits for it -- for tests and for whoever owns
+ * this controller's lifecycle to shut it down deterministically. It's the
+ * only suspend function here on purpose: it's a lifecycle operation, not
+ * something dispatched from a UI action.
+ */
+class NotebookController(
+    initialNotebook: Notebook,
+    kernelGateway: KernelGateway,
+    notebookRepository: NotebookRepository,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private val executeCell = ExecuteCellUseCase(kernelGateway)
+    private val startKernel = StartKernelUseCase(kernelGateway)
+    private val interruptKernel = InterruptKernel(kernelGateway)
+    private val updateCellSource = UpdateCellSource(notebookRepository)
+
+    private val _state = MutableStateFlow(
+        NotebookUiState(
+            notebook = initialNotebook,
+            selectedCell = null,
+            executingCells = emptySet(),
+            kernelState = KernelUiState.Idle,
+        ),
+    )
+    val state: StateFlow<NotebookUiState> = _state.asStateFlow()
+
+    fun dispatch(intent: NotebookIntent) {
+        when (intent) {
+            is NotebookIntent.SelectCell ->
+                _state.update { it.copy(selectedCell = intent.cellId) }
+
+            is NotebookIntent.UpdateSource ->
+                scope.launch { handleUpdateSource(intent) }
+
+            is NotebookIntent.ExecuteCell ->
+                scope.launch { handleExecuteCell(intent) }
+
+            is NotebookIntent.Interrupt ->
+                scope.launch { handleInterrupt() }
+
+            is NotebookIntent.StartKernel ->
+                scope.launch { handleStartKernel(intent) }
+        }
+    }
+
+    suspend fun close() {
+        scope.coroutineContext.job.cancelAndJoin()
+    }
+
+    private suspend fun handleUpdateSource(intent: NotebookIntent.UpdateSource) {
+        // UpdateCellSource round-trips through the repository (load, mutate,
+        // save) rather than mutating `_state.value.notebook` in place -- it's
+        // the existing PR 2 use case, reused as-is per this PR's scope. A
+        // debounced/explicit save policy instead of one persist per intent is
+        // a UI-layer concern (see JupyterFileEditor's save-strategy notes),
+        // not this controller's job.
+        val updated = updateCellSource(_state.value.notebook.id, intent.cellId, intent.source)
+        _state.update { it.copy(notebook = updated) }
+    }
+
+    private suspend fun handleExecuteCell(intent: NotebookIntent.ExecuteCell) {
+        val kernelId = currentKernelId() ?: return
+        val cell = _state.value.notebook.cells.find { it.id == intent.cellId } as? CodeCell ?: return
+
+        _state.update {
+            it.copy(
+                executingCells = it.executingCells + intent.cellId,
+                kernelState = if (it.kernelState is KernelUiState.Ready) KernelUiState.Busy(kernelId) else it.kernelState,
+            )
+        }
+
+        try {
+            executeCell(kernelId, ExecuteRequest(code = cell.source.text)).collect { event ->
+                // Applying Stream/DisplayData/Result/Started output onto the
+                // Cell itself is streaming wiring for a later PR (see this
+                // package's doc comments) -- only the KernelDied signal
+                // matters here, same detection the ToolWindow already does.
+                if (event is ExecutionEvent.Error && event.name == "KernelDied") {
+                    _state.update { it.copy(kernelState = KernelUiState.Dead) }
+                }
+            }
+        } finally {
+            // Single place that clears executingCells, reached on Completed,
+            // on Error, on an exception from the gateway, AND on
+            // cancellation (e.g. close() while this is in flight) -- so a
+            // cell can never stay stuck "executing" forever no matter how
+            // this coroutine ends. Not a suspend call, so it's safe to run
+            // during cancellation unwinding without NonCancellable.
+            _state.update {
+                val remaining = it.executingCells - intent.cellId
+                val kernelState = it.kernelState
+                it.copy(
+                    executingCells = remaining,
+                    kernelState = if (remaining.isEmpty() && kernelState is KernelUiState.Busy) {
+                        KernelUiState.Ready(kernelState.kernelId)
+                    } else {
+                        kernelState
+                    },
+                )
+            }
+        }
+    }
+
+    private suspend fun handleInterrupt() {
+        val kernelId = currentKernelId() ?: return
+        interruptKernel(kernelId)
+    }
+
+    private suspend fun handleStartKernel(intent: NotebookIntent.StartKernel) {
+        _state.update { it.copy(kernelState = KernelUiState.Starting) }
+        val id = startKernel(intent.spec)
+        _state.update { it.copy(kernelState = KernelUiState.Ready(id)) }
+    }
+
+    private fun currentKernelId(): KernelId? = when (val kernelState = _state.value.kernelState) {
+        is KernelUiState.Ready -> kernelState.kernelId
+        is KernelUiState.Busy -> kernelState.kernelId
+        KernelUiState.Idle, KernelUiState.Starting, KernelUiState.Dead -> null
+    }
+}
