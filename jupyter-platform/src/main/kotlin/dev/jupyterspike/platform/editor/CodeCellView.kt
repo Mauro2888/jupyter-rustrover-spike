@@ -1,5 +1,6 @@
 package dev.jupyterspike.platform.editor
 
+import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.editor.Editor
@@ -15,11 +16,15 @@ import dev.jupyterspike.domain.CodeCell
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.net.URI
 import javax.swing.BorderFactory
 import javax.swing.JButton
 import javax.swing.JComponent
+import javax.swing.JEditorPane
 import javax.swing.JPanel
-import javax.swing.JTextArea
+import javax.swing.event.HyperlinkEvent
+import javax.swing.text.html.HTML
+import javax.swing.text.html.HTMLDocument
 
 /**
  * Wraps one real IntelliJ [Editor] for a [CodeCell]'s source -- not a
@@ -66,11 +71,26 @@ class CodeCellView(
     }
 
     private val statusLabel = JBLabel("")
-    private val outputArea = JTextArea().apply {
+
+    // JEditorPane(text/html) instead of a plain JTextArea so http/https URLs
+    // in the output can be rendered as real clickable links -- see
+    // appendOutput()/renderHtml(). Output text comes from the kernel/API
+    // responses (Stream/Result/Error), which this plugin does not control,
+    // so it is escaped before being placed in the HTML document and only
+    // http/https URLs are ever turned into an <a href>; see
+    // isAllowedLinkScheme() for the scheme allowlist enforced both at
+    // linkify time and again here at click time.
+    private val outputArea = JEditorPane("text/html", "").apply {
         isEditable = false
-        rows = OUTPUT_ROWS
         border = JBUI.Borders.empty(4)
+        putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true)
+        addHyperlinkListener { event ->
+            if (event.eventType == HyperlinkEvent.EventType.ACTIVATED) openLinkIfAllowed(event.description)
+        }
     }
+
+    /** Raw accumulated text, independent of HTML rendering -- what [outputText] reports. */
+    private val rawOutput = StringBuilder()
 
     val component: JComponent = JPanel(BorderLayout()).apply {
         // Explicit FlowLayout.LEFT -- manual verification (see the git log
@@ -101,11 +121,34 @@ class CodeCellView(
 
     /** Must be called on Dispatchers.EDT -- touches Swing components. */
     fun appendOutput(text: String) {
-        outputArea.append(text)
+        rawOutput.append(text)
+        outputArea.text = renderHtml(rawOutput.toString())
     }
 
-    /** Read-only, for tests to verify accumulated output without reaching into Swing internals. */
-    val outputText: String get() = outputArea.text
+    /** Read-only, for tests to verify accumulated output without reaching into Swing internals. Plain text, never HTML. */
+    val outputText: String get() = rawOutput.toString()
+
+    /**
+     * Test-only: the http/https URLs actually rendered as `<a href>` in the
+     * output, read back from the live [HTMLDocument] rather than re-deriving
+     * them with the same regex [renderHtml] uses -- a test that asserted
+     * against its own copy of the linkify logic couldn't catch a bug in that
+     * logic.
+     */
+    internal fun linkedUrls(): List<String> {
+        val document = outputArea.document as? HTMLDocument ?: return emptyList()
+        val urls = mutableListOf<String>()
+        val iterator = document.getIterator(HTML.Tag.A)
+        while (iterator.isValid) {
+            (iterator.attributes.getAttribute(HTML.Attribute.HREF) as? String)?.let { urls += it }
+            iterator.next()
+        }
+        return urls
+    }
+
+    private fun openLinkIfAllowed(url: String?) {
+        if (url != null && isAllowedLinkScheme(url)) BrowserUtil.browse(url)
+    }
 
     // releaseEditor() asserts EDT. dispose() itself is a plain synchronous
     // Disposable callback (not a suspend fun), and Disposer.dispose() never
@@ -129,10 +172,49 @@ class CodeCellView(
         }
     }
 
+    /**
+     * Escapes [raw] as HTML text, then turns http/https URLs into `<a href>`
+     * -- in that order, so a URL's own characters (e.g. a literal `&` in a
+     * query string) are only ever inserted pre-escaped, never as raw HTML.
+     * Anything that isn't an http/https URL -- a bare `javascript:...`,
+     * `file://...`, `data:...`, or any other scheme -- is never wrapped in a
+     * link and stays plain (escaped) text, however URL-shaped it looks:
+     * [URL_PATTERN] only matches the http/https prefix in the first place, so
+     * there is nothing for [isAllowedLinkScheme] to even reject here -- that
+     * check exists for [openLinkIfAllowed], the second, independent gate at
+     * click time.
+     */
+    private fun renderHtml(raw: String): String {
+        val escaped = raw
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+        val linked = URL_PATTERN.replace(escaped) { match -> "<a href=\"${match.value}\">${match.value}</a>" }
+        val withBreaks = linked.replace("\n", "<br>")
+        return "<html><body>$withBreaks</body></html>"
+    }
+
+    /**
+     * Defense in depth for [openLinkIfAllowed]: only http/https ever reach
+     * [BrowserUtil.browse]. [renderHtml] already only linkifies http/https
+     * text, so in practice [event.description][HyperlinkEvent.description]
+     * should never carry anything else -- but a click handler is exactly the
+     * kind of place where "should never happen" isn't good enough on its
+     * own, since the output text itself comes from a kernel/API response
+     * this plugin does not control. A URL this rejects is silently ignored,
+     * not surfaced as an error -- the click just does nothing, same as
+     * clicking non-link text.
+     */
+    private fun isAllowedLinkScheme(url: String): Boolean {
+        val scheme = runCatching { URI(url).scheme }.getOrNull() ?: return false
+        return scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)
+    }
+
     private companion object {
         const val LANGUAGE_EXTENSION = "py"
-        const val OUTPUT_ROWS = 4
         const val OUTPUT_HEIGHT = 80
         val RUNNING_BORDER = BorderFactory.createLineBorder(JBColor.ORANGE, 2)
+        val URL_PATTERN = Regex("""https?://[^\s<>"']+""")
     }
 }
