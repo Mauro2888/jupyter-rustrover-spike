@@ -418,14 +418,36 @@ rivedere:
 (a) e (b) sono già fatti, non entrano nella sequenza. Ordine raccomandato
 per il resto:
 
-**1. (e1) -- solo la parte strutturale di (e), tenuta stretta**: due cose
-sole, non di più.
+**1. (e1) -- solo la parte strutturale di (e), tenuta stretta -- ✅ FATTO**:
+due cose sole, non di più.
 - `NotebookEditorPanel` diventa ricostruibile per singola cella (aggiungi/
   rimuovi un componente a runtime), non più costruito una volta e fisso.
+  Realizzato con `NotebookEditorPanel.updateCells(Notebook)`: diffa contro
+  `renderedCellIds`, crea/dispone solo i `CodeCellView` (con relativo
+  `Editor` nativo) per celle effettivamente aggiunte/rimosse, riusa i
+  componenti esistenti per le celle invariate (Swing `removeAll`/`add` per
+  il riordino, che non tocca `Editor`/`Document`). No-op se la lista di
+  `CellId` non cambia, per non pagare un pass ad ogni emissione dello
+  StateFlow. `JupyterFileEditor.observeController` la chiama ad ogni
+  emissione di `NotebookUiState` -- ancora nessuna UI che *provoca* un
+  cambiamento della lista celle (quello è (c)), ma il pannello ora reagisce
+  correttamente se succede.
 - Un posto DEFINITO per i controlli (toolbar principale vs per-cella) --
   "definito" vuol dire: la decisione è presa e basta, non un'esplorazione
   di alternative. Se emergono dubbi su look&feel, icone, tooltip, quello è
-  (e2), non (e1).
+  (e2), non (e1). Realizzato: `JupyterFileEditor.notebookToolbar` (Run
+  All/Save/Interrupt oggi, "aggiungi cella" di (c) domani) e
+  `CodeCellView.cellToolbar` (Run oggi, elimina/sposta di (c) domani) --
+  entrambi già esistevano come JPanel anonimi, ora sono campi nominati con
+  commento esplicito sul loro ruolo futuro, nessun cambiamento di layout o
+  aspetto.
+
+**Criterio di accettazione verificato**: test di ciclo (30 iterazioni
+insert/remove via `updateCells`, non singola operazione) in
+`NotebookEditorPanelLifecycleTest` -- `EditorFactory.getInstance().allEditors`
+torna al conteggio di partenza dopo ogni ciclo, e la dimensione dell'albero
+Disposer (letta via reflection su `Disposer.getTree()`, non c'è API pubblica
+per questo conteggio) non cresce.
 
 Esplicitamente FUORI da (e1): colori, indicatori di esecuzione, JBUI/
 JBColor, spaziatura, `ActionToolbar` vs `JButton` -- tutto quello che è

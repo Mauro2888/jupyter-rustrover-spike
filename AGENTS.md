@@ -113,6 +113,27 @@ CodeCell ma li ha lasciati senza editing collegato. Tre pezzi, tre commit:
 Fuori scope, dichiarato: editing strutturale delle celle (serve prima una
 UI per farlo) ed editing di celle markdown/raw.
 
+**(e1) -- NotebookEditorPanel ricostruibile + posto per i controlli (roadmap
+rivista, sezione (e1), prerequisito strutturale di (c))**: `NotebookEditorPanel`
+non è più "costruito una volta e fisso" (debito PR5) -- `updateCells(Notebook)`
+diffa contro la lista di celle già renderizzata e crea/dispone solo i
+`CodeCellView` (Editor nativo incluso) per celle aggiunte/rimosse, riusando i
+componenti delle celle invariate invece di ricostruire tutto (no-op se la
+lista di `CellId` non cambia). `JupyterFileEditor` la chiama ad ogni
+emissione dello StateFlow del `NotebookController` -- nessuna UI ancora
+*provoca* un cambio della lista celle (quello è (c)), ma il pannello reagisce
+correttamente se succede. Criterio di accettazione concordato -- test di
+CICLO, non di singola operazione (`NotebookEditorPanelLifecycleTest`, 30
+iterazioni insert/remove): `EditorFactory.getInstance().allEditors` torna
+esatto al conteggio di partenza dopo ogni ciclo, e la dimensione dell'albero
+Disposer (letta via reflection, nessuna API pubblica per contarla) non
+cresce. Posto per i controlli reso esplicito senza toccarne l'aspetto:
+`JupyterFileEditor.notebookToolbar` (notebook-level) e
+`CodeCellView.cellToolbar` (per-cella) sono ora campi nominati con commento
+sul loro ruolo futuro -- erano già JPanel separati, solo non nominati.
+Esplicitamente FUORI scope qui (rimandato a (e2)): colori, indicatori di
+esecuzione, JBUI/JBColor, `ActionToolbar` vs `JButton`.
+
 Prossimo passo pianificato: PR 7 (rendering JCEF -- prima superficie con
 contenuto non fidato, HTML/JS del notebook, primo requisito di sicurezza
 esplicito del piano). Rimandata di proposito anche dopo queste
