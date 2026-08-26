@@ -139,16 +139,22 @@ class CodeCellView(
     /** Raw accumulated text, independent of HTML rendering -- what [outputText] reports. */
     private val rawOutput = StringBuilder()
 
-    val component: JComponent = JPanel(BorderLayout()).apply {
+    // Cell-level controls (roadmap (e1): "a defined place for controls" --
+    // structural only, not the toolbar's look). Run lives here today; (c)'s
+    // per-cell delete/move controls are the next thing that goes in this
+    // panel, not a new one -- (e2) is what may later restyle it (icons vs
+    // JButton text), that's separate from where it lives.
+    private val cellToolbar = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
         // Explicit FlowLayout.LEFT -- manual verification (see the git log
         // for this change) found the default-constructed JPanel's FlowLayout
         // rendering Run at the far right of the cell, not next to the code
         // it runs, on a panel this wide.
-        val toolbar = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
-            add(JButton("Run").apply { addActionListener { onRun(cellId) } })
-            add(statusLabel)
-        }
-        add(toolbar, BorderLayout.NORTH)
+        add(JButton("Run").apply { addActionListener { onRun(cellId) } })
+        add(statusLabel)
+    }
+
+    val component: JComponent = JPanel(BorderLayout()).apply {
+        add(cellToolbar, BorderLayout.NORTH)
         add(editor.component, BorderLayout.CENTER)
         add(
             JBScrollPane(outputArea).apply { preferredSize = Dimension(preferredSize.width, OUTPUT_HEIGHT) },

@@ -183,18 +183,23 @@ class JupyterFileEditor(
         add(JBLabel("Loading ${file.name}...", JBLabel.CENTER), BorderLayout.CENTER)
     }
 
+    // Notebook-level controls (roadmap (e1): "a defined place for controls" --
+    // structural only, not the toolbar's look. Run All/Save/Interrupt live
+    // here today; (c)'s "insert cell" control is the next thing that goes in
+    // this panel, not a new one -- (e2) is what may later swap this JPanel
+    // for a real ActionToolbar/icons, that's a look-and-feel change, not a
+    // placement one.
+    private val notebookToolbar = JPanel().apply {
+        add(kernelStateLabel)
+        add(runAllButton)
+        add(saveButton)
+        add(interruptButton)
+    }
+
     private val rootPanel = JPanel(BorderLayout()).apply {
         add(
             JPanel(BorderLayout()).apply {
-                add(
-                    JPanel().apply {
-                        add(kernelStateLabel)
-                        add(runAllButton)
-                        add(saveButton)
-                        add(interruptButton)
-                    },
-                    BorderLayout.NORTH,
-                )
+                add(notebookToolbar, BorderLayout.NORTH)
                 add(externalChangeWarningLabel, BorderLayout.SOUTH)
             },
             BorderLayout.NORTH,
@@ -303,10 +308,12 @@ class JupyterFileEditor(
      *   disk (belt and suspenders, same reasoning as that intent's doc
      *   comment).
      * - a structural change (cells added/removed/reordered externally) --
-     *   [NotebookEditorPanel] builds its cell views once and stays fixed (PR
-     *   5's own documented scope), so there is nowhere to put a cell that
-     *   wasn't there when this editor opened. Declared out of scope here too,
-     *   not silently ignored: the user sees why nothing happened.
+     *   [NotebookEditorPanel] itself can now reflect a changed cell list (see
+     *   [NotebookEditorPanel.updateCells], roadmap (e1)), but there is still
+     *   no [NotebookIntent] that reloads a *structurally* different notebook
+     *   from disk, only [NotebookIntent.ReloadFromDisk]'s same-cell-list
+     *   case. Declared out of scope here too, not silently ignored: the user
+     *   sees why nothing happened.
      */
     private fun handleExternalChange() {
         scope.launch {
@@ -367,6 +374,12 @@ class JupyterFileEditor(
 
                 withContext(Dispatchers.EDT) {
                     kernelStateLabel.text = "Kernel: ${kernelState.label()}"
+                    // No-op unless uiState.notebook's cell list actually
+                    // changed since the last emission -- see
+                    // NotebookEditorPanel.updateCells's own guard. Nothing
+                    // dispatches a structural change yet ((c)), but the panel
+                    // must react correctly once something does.
+                    notebookPanel?.updateCells(uiState.notebook)
                     notebookPanel?.codeCellViews?.forEach { (cellId, view) ->
                         view.setRunning(cellId in uiState.executingCells)
                     }
