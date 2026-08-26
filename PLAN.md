@@ -143,12 +143,14 @@ points", here in one place.
   today; a best-effort local shortcut already exists but doesn't cover
   every focus state. Point (d) of the revised roadmap.
 - **UI polish gaps remain** -- (e2) covered platform tokens, cell
-  structure, scroll, selection, and control discoverability, but
-  deliberately left out: real `ActionToolbar`/icons instead of text
-  `JButton`s, execution-indicator components more idiomatic than a colored
-  border (`AnimatedIcon`/`JBLoadingPanel`), and scroll virtualization for
-  very long notebooks (not measured to be a real problem yet -- see (e2)'s
-  own entry below). Not urgent, no roadmap letter assigned; revisit only if
+  structure, scroll, selection, and control discoverability. Icon-only
+  controls are now (f)'s scope (see the roadmap entry), not open anymore.
+  Still deliberately left out: real `ActionToolbar` in place of a plain
+  `JButton` with an icon (see (f)'s own note on that trade-off),
+  execution-indicator components more idiomatic than a colored border
+  (`AnimatedIcon`/`JBLoadingPanel`), and scroll virtualization for very
+  long notebooks (not measured to be a real problem yet -- see (e2)'s own
+  entry below). Not urgent, no roadmap letter assigned; revisit only if
   real usage shows a need.
 - **ZMQ port race**: ports closed before the kernel reopens them. Standard
   practice (`jupyter_client` does the same) but occasionally flaky. Not
@@ -413,6 +415,65 @@ flagged high-risk item) needed the Editor's visual-line-aware
 `offsetToVisualPosition` rather than the wrap-unaware `Document.lineCount`
 to get height right under soft wrap -- caught during implementation, not
 after.
+
+### (f) Native icons and keyboard shortcuts
+
+Not in the original (a)-(e) sequence -- added when this work was requested,
+per this document's own rule that new work gets a roadmap section before
+any code changes.
+
+**Scope**:
+1. **Native icons instead of text buttons**: `CodeCellView.cellToolbar`
+   (Run/Delete/Up/Down), `MarkdownCellView.cellToolbar` (Delete/Up/Down),
+   and `JupyterFileEditor.notebookToolbar` (Run All/Save/Interrupt) switch
+   from `JButton("Run")`-style text buttons to icon-only `JButton`s using
+   real `AllIcons` constants for this pinned platform build
+   (`2025.1.3`), verified by decompiling `app-client.jar` (where
+   `com.intellij.icons.AllIcons` actually lives in this build -- not
+   `util-8.jar`/`app.jar`, both checked and empty for that package; see
+   commit for the verification method) rather than assumed from memory,
+   same discipline as (e2)'s color tokens. `+ Code Cell`/`+ Markdown Cell`
+   stay text buttons -- not mentioned in this section's scope, no reason to
+   touch them.
+2. **Standard Jupyter keyboard gestures** inside a `CodeCellView`'s native
+   Editor: Shift+Enter (run, select next cell or append one if last),
+   Ctrl+Enter/Cmd+Enter (run, stay), and a third gesture for "run + insert
+   a new cell below" using a combo that isn't Alt+Enter (already
+   `ShowIntentionActions` globally, explicitly excluded by this section's
+   own brief) -- see the commit for the specific combo chosen and the
+   decompiled `$default.xml` evidence for why it was free enough to take.
+
+**Acceptance criteria**:
+- Every icon-only control keeps a tooltip naming its action -- an icon
+  with no tooltip is a guessing game, not affordance.
+- Icon-only controls stay keyboard-reachable (Tab focus, Enter/Space
+  activation) -- no regression of (e2)'s hover/selection-based
+  discoverability work.
+- Keyboard shortcuts dispatch the exact same `NotebookIntent`s the
+  corresponding buttons do -- no separate logic path for keyboard vs
+  mouse.
+- Shift+Enter on the last cell behaves as declared in the commit (append
+  vs. stay -- pick one, document it, don't leave it ambiguous).
+- The Editor's own native shortcuts (undo, find, etc.) inside a cell are
+  not regressed -- checked manually at minimum, a test if the shortcut
+  mechanism used makes one practical.
+- `./gradlew build` passes on all modules; existing tests unchanged.
+
+**Approach questions to resolve in the implementation, not left open
+here**: whether to use `ActionButton`/`InplaceButton` (platform icon-button
+components) vs plain `JButton` with an icon and no text, and whether
+keyboard shortcuts go through the global keymap system (reassignable in
+Settings -> Keymap) or a local `registerCustomShortcutSet` scoped to the
+cell's own focus tree (the pattern this codebase already uses for the
+Save shortcut, `JupyterFileEditor.saveShortcutAction`) -- whichever is
+chosen must be motivated in a code comment, same standard as every other
+platform-API decision in this codebase.
+
+### Roadmap status recap (as of this section)
+
+(a), (b), (c), (e1), (e2) -- done, see their own entries above. (d) --
+still open, not picked up by this section, see its own entry. (f) --
+this section, in progress as of this commit.
 
 ## Proposed order for (c), (d), (e) -- historical, all but (d) now done
 
