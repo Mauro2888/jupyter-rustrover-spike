@@ -258,7 +258,14 @@ tutto; `executingCells` mai con più di una cella durante Run All. Test in
   esistenti (`JupyterFileEditorProviderTest`).
 - Riordinare celle aggiorna l'ordine in memoria e visivamente; l'ordine
   persiste al salvataggio (array `cells` nell'ordine giusto nel `.ipynb`).
-- Nessun leak di Editor nativi dopo cicli ripetuti di add+delete.
+- **Test di ciclo, non solo di singola operazione**: aggiungere ed
+  eliminare celle ripetutamente (es. 30 cicli add/delete) in una sessione
+  e verificare che `EditorFactory.getInstance().allEditors` torni
+  esattamente al conteggio di partenza dopo ogni ciclo. Il rischio reale
+  qui non è la singola add/delete (quella la si nota subito se rotta) --
+  è il leak che si accumula silenziosamente sessione lunga dopo sessione
+  lunga, mai al primo colpo. Un test che verifica solo "elimino una
+  cella, il suo Editor sparisce" non lo cattura.
 - nbformat prodotto resta valido (riparsabile da `NotebookJsonCodec`).
 - Undo/redo: il piano originale (PR5) lo cita come acceptance criterion
   mai implementato. Decisione esplicita richiesta qui: raccomando di
@@ -268,10 +275,22 @@ tutto; `executingCells` mai con più di una cella durante Run All. Test in
   lavoro.
 
 **Rischi noti**:
-- Il rework di `NotebookEditorPanel` da statico a dinamico è la parte più
-  rischiosa -- un bug nella gestione Disposer è un leak silenzioso,
-  difficile da notare finché la memoria non si accumula in una sessione
-  lunga.
+- **Il rischio vero non è l'editing, è il lifecycle degli Editor nativi
+  sotto uso ripetuto.** `CodeCellView.dispose()` chiama
+  `EditorFactory.getInstance().releaseEditor(editor)` dentro
+  `ApplicationManager.getApplication().invokeAndWait { ... }` --
+  necessario perché `releaseEditor()` pretende EDT, ma
+  `Disposer.dispose()` non garantisce di essere chiamato da EDT. Finora
+  quel percorso viene esercitato una volta per file (chiusura del tab).
+  Con editing strutturale, `DeleteCell` lo esercita ad ogni singola
+  eliminazione -- lo stesso percorso, ma su un ordine di grandezza di
+  chiamate in più nella stessa sessione. Un bug di threading o di doppio
+  dispose che oggi non si manifesta mai (un solo dispose per file, quasi
+  sempre già su EDT perché la chiusura di un tab lo è) può diventare
+  visibile solo dopo N eliminazioni ravvicinate. Non c'è un pezzo di
+  codice nuovo da scrivere per "risolverlo" prima di iniziare -- il punto
+  è che il criterio di accettazione sopra (test di ciclo) è quello che
+  lo cattura, non una review del codice esistente.
 - Drag&drop per il riordino in Swing/IntelliJ Platform è complesso da
   fare bene (drop target, feedback visivo) -- rischio concreto di scope
   creep se non si fissa da subito l'alternativa più semplice (frecce
@@ -399,12 +418,22 @@ rivedere:
 (a) e (b) sono già fatti, non entrano nella sequenza. Ordine raccomandato
 per il resto:
 
-**1. (e1) -- solo la parte strutturale di (e)**: layout dinamico di
-`NotebookEditorPanel` (capace di aggiungere/rimuovere componenti a
-runtime, non solo costruire una volta) e decisione su dove vanno i
-controlli (toolbar principale vs per-cella, incluso lo spazio per i
-futuri controlli di (c)). **Non** la rifinitura estetica (colori,
-indicatori, spaziatura) -- solo la struttura.
+**1. (e1) -- solo la parte strutturale di (e), tenuta stretta**: due cose
+sole, non di più.
+- `NotebookEditorPanel` diventa ricostruibile per singola cella (aggiungi/
+  rimuovi un componente a runtime), non più costruito una volta e fisso.
+- Un posto DEFINITO per i controlli (toolbar principale vs per-cella) --
+  "definito" vuol dire: la decisione è presa e basta, non un'esplorazione
+  di alternative. Se emergono dubbi su look&feel, icone, tooltip, quello è
+  (e2), non (e1).
+
+Esplicitamente FUORI da (e1): colori, indicatori di esecuzione, JBUI/
+JBColor, spaziatura, `ActionToolbar` vs `JButton` -- tutto quello che è
+"come deve apparire" invece di "dove va e come si ricostruisce" resta in
+(e2). Il rischio concreto qui è che "decidere dove vanno i controlli"
+scivoli in un giro di design aperto (icone? testo? quale toolbar?) --
+(e1) deve chiudersi con una struttura funzionante e basta, non con
+un'estetica rifinita.
 
 **2. (c)**: editing strutturale delle celle, costruito su un pannello già
 pensato per essere dinamico (da 1) e con i controlli già posizionati (da
