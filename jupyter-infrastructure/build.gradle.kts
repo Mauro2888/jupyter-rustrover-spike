@@ -1,6 +1,8 @@
 plugins {
-    kotlin("jvm") version "2.1.20"
-    kotlin("plugin.serialization") version "2.1.20"
+    // Kept in lockstep with jupyter-platform/root -- see their comment:
+    // RustRover 2026.2.1 needs a 2.4.0+ compiler.
+    kotlin("jvm") version "2.4.0"
+    kotlin("plugin.serialization") version "2.4.0"
 }
 
 group = "dev.jupyterspike"
@@ -12,6 +14,11 @@ repositories {
 
 dependencies {
     implementation(project(":jupyter-application"))
+
+    // See jupyter-domain's own comment: kotlin.stdlib.default.dependency =
+    // false (gradle.properties) is meant for root/jupyter-platform, applies
+    // repo-wide, needs restoring explicitly in every standalone module.
+    implementation(kotlin("stdlib"))
 
     // ZeroMQ transport for the Jupyter wire protocol. Pure Java, no native deps.
     implementation("org.zeromq:jeromq:0.6.0")
@@ -26,7 +33,7 @@ dependencies {
     // as jupyter-application's own declaration.
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
 
-    testImplementation(platform("org.junit:junit-bom:5.10.3"))
+    testImplementation(platform("org.junit:junit-bom:5.14.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
