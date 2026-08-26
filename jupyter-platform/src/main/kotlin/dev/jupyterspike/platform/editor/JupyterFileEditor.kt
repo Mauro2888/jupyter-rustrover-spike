@@ -1,5 +1,6 @@
 package dev.jupyterspike.platform.editor
 
+import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.ActionManager
@@ -155,9 +156,15 @@ class JupyterFileEditor(
     private var savingInFlight = false
 
     private val kernelStateLabel = JBLabel("Kernel: ${KernelUiState.Idle.label()}")
-    private val runAllButton = JButton("Run All").apply { addActionListener { runAllCells() } }
-    private val saveButton = JButton("Save Notebook").apply { addActionListener { saveNotebook() } }
-    private val interruptButton = JButton("Interrupt").apply {
+    // Icon-only (roadmap (f)) -- see CodeCellView.cellToolbar's doc comment
+    // for why plain JButton over ActionButton (no real AnAction behind any
+    // of these three), and PLAN.md's (f) entry for how AllIcons.Actions.RunAll/
+    // MenuSaveall/Suspend were verified against this pinned build's
+    // decompiled app-client.jar rather than assumed.
+    private val runAllButton = JButton(AllIcons.Actions.RunAll).apply { toolTipText = "Run All"; addActionListener { runAllCells() } }
+    private val saveButton = JButton(AllIcons.Actions.MenuSaveall).apply { toolTipText = "Save Notebook"; addActionListener { saveNotebook() } }
+    private val interruptButton = JButton(AllIcons.Actions.Suspend).apply {
+        toolTipText = "Interrupt"
         addActionListener { controller?.dispatch(NotebookIntent.Interrupt) }
     }
 

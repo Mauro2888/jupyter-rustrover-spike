@@ -1,5 +1,6 @@
 package dev.jupyterspike.platform.editor
 
+import com.intellij.icons.AllIcons
 import com.intellij.util.ui.JBUI
 import dev.jupyterspike.application.controller.MoveDirection
 import dev.jupyterspike.domain.Cell
@@ -44,9 +45,12 @@ class MarkdownCellView(
 
     private val cellToolbar = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
         isVisible = false
-        add(JButton("Delete").apply { addActionListener { onDelete(cellId) } })
-        add(JButton("Up").apply { addActionListener { onMove(cellId, MoveDirection.UP) } })
-        add(JButton("Down").apply { addActionListener { onMove(cellId, MoveDirection.DOWN) } })
+        // Icon-only (roadmap (f)) -- same choice/reasoning as CodeCellView's
+        // cellToolbar (plain JButton, not ActionButton: no real AnAction
+        // behind these).
+        add(JButton(AllIcons.General.Remove).apply { toolTipText = "Delete cell"; addActionListener { onDelete(cellId) } })
+        add(JButton(AllIcons.Actions.MoveUp).apply { toolTipText = "Move cell up"; addActionListener { onMove(cellId, MoveDirection.UP) } })
+        add(JButton(AllIcons.Actions.MoveDown).apply { toolTipText = "Move cell down"; addActionListener { onMove(cellId, MoveDirection.DOWN) } })
     }
 
     private val hoverReveal = HoverReveal(cellToolbar) { isSelected }

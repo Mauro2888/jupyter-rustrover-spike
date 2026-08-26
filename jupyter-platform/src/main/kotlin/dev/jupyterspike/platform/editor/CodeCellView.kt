@@ -1,5 +1,6 @@
 package dev.jupyterspike.platform.editor
 
+import com.intellij.icons.AllIcons
 import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
@@ -238,16 +239,25 @@ class CodeCellView(
         // for this change) found the default-constructed JPanel's FlowLayout
         // rendering Run at the far right of the cell, not next to the code
         // it runs, on a panel this wide.
-        add(JButton("Run").apply { addActionListener { onRun(cellId) } })
+        // Icon-only (roadmap (f)) -- plain JButton with an icon and no text,
+        // not ActionButton/InplaceButton: those platform components expect
+        // a real AnAction+Presentation+place wired into the action system,
+        // which none of this toolbar's actions are (they're plain
+        // callbacks into JupyterFileEditor, same as before this PR) --
+        // adapting them would mean inventing a fake AnAction/DataContext
+        // for no behavioral gain. A JButton stays natively keyboard-
+        // reachable (Tab focus, Enter/Space activation) without extra work,
+        // so nothing here regresses (e2)'s accessibility. A tooltip is
+        // mandatory on every one of these -- an icon alone doesn't say what
+        // it does.
+        add(JButton(AllIcons.Actions.Execute).apply { toolTipText = "Run cell"; addActionListener { onRun(cellId) } })
         add(statusLabel)
-        // Delete/Up/Down: functional only this PR (roadmap (c)/(e2)) -- plain
-        // JButton text, no icons/tooltips/disabled-at-boundary state.
         // NotebookController.handleMoveCell already no-ops a move past
         // either end of the list, so there's nothing incorrect about leaving
         // Up/Down always enabled here, just not polished.
-        add(JButton("Delete").apply { addActionListener { onDelete(cellId) } })
-        add(JButton("Up").apply { addActionListener { onMove(cellId, MoveDirection.UP) } })
-        add(JButton("Down").apply { addActionListener { onMove(cellId, MoveDirection.DOWN) } })
+        add(JButton(AllIcons.General.Remove).apply { toolTipText = "Delete cell"; addActionListener { onDelete(cellId) } })
+        add(JButton(AllIcons.Actions.MoveUp).apply { toolTipText = "Move cell up"; addActionListener { onMove(cellId, MoveDirection.UP) } })
+        add(JButton(AllIcons.Actions.MoveDown).apply { toolTipText = "Move cell down"; addActionListener { onMove(cellId, MoveDirection.DOWN) } })
     }
 
     private val hoverReveal = HoverReveal(cellToolbar) { isSelected }
