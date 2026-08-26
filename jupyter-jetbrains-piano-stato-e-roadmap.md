@@ -1,486 +1,463 @@
-# Stato reale e roadmap rivista
+# Real status and revised roadmap
 
-Documento affiancato a `jupyter-jetbrains-porting-plan.md`, non una riscrittura.
+Document alongside `jupyter-jetbrains-porting-plan.md`, not a rewrite of it.
 
-## Perché un documento affiancato invece di riscrivere il piano
+## Why a companion document instead of rewriting the plan
 
-`jupyter-jetbrains-porting-plan.md` è un target architetturale (moduli,
-dependency rules, DDD, decisioni chiave) scritto prima di conoscere l'uso
-reale del plugin. Le sue sezioni 1-3 e 5-9 (struttura moduli, regole di
-dipendenza, decisioni architetturali, target finale) restano valide e non
-necessitano modifica: nessun lavoro fatto finora le ha contraddette. Quello
-che è invecchiato male è la sezione 4 (PR Roadmap): l'ordine e le priorità
-lì dentro assumevano un caso d'uso generico ("porting completo di
-vscode-jupyter"), non quello reale (vedi sotto). Riscrivere l'intero
-documento da 1254 righe per aggiornare una sezione avrebbe perso la parte
-ancora valida in mezzo al rumore. Un documento affiancato, in italiano
-come il resto della documentazione del repo (README/AGENTS.md), tiene
-separati "architettura target" (piano originale, stabile) e "stato reale +
-priorità reali" (qui, aggiornato più spesso). Il piano originale ora
-contiene solo una riga che rimanda qui.
+`jupyter-jetbrains-porting-plan.md` is an architectural target (modules,
+dependency rules, DDD, key decisions) written before the plugin's real
+usage was known. Its sections 1-3 and 5-9 (module structure, dependency
+rules, architectural decisions, final target) remain valid and need no
+change: nothing done so far has contradicted them. What aged badly is
+section 4 (PR Roadmap): the order and priorities in there assumed a
+generic use case ("full port of vscode-jupyter"), not the real one (see
+below). Rewriting the whole 1254-line document to update one section would
+have lost the still-valid part in the noise. A companion document, in
+English like the rest of the repo's docs (README/AGENTS.md), keeps
+"target architecture" (the original plan, stable) separate from "real
+status + real priorities" (here, updated more often). The original plan
+now just has one line pointing here.
 
-## Uso reale accertato
+## Confirmed real usage
 
-Criterio di priorità per tutto questo documento:
+Priority criterion for this whole document:
 
-- notebook Python che chiamano backend interni e API esterne
-- output = testo con dentro URL (workflow Temporal, dashboard), NON
-  grafici né HTML ricco
-- switch tra ambienti staging/production/test, login con token
-- lo stato passa tra celle (namespace persistente), esecuzione step-by-step
-- target: RustRover, dove il plugin Python di JetBrains non è disponibile
-- utente singolo per ora, non distribuzione pubblica
+- Python notebooks that call internal backends and external APIs
+- output = text with URLs in it (Temporal workflows, dashboards), NOT
+  charts or rich HTML
+- switching between staging/production/test environments, token login
+- state passes between cells (persistent namespace), step-by-step execution
+- target: RustRover, where JetBrains' Python plugin isn't available
+- single user for now, not public distribution
 
-Implicazione diretta più importante: JCEF (rendering rich output, PR7 del
-piano originale) non è la priorità che il piano originale assumeva. Vedi
-sotto.
+Most important direct implication: JCEF (rich output rendering, the
+original plan's PR7) isn't the priority the original plan assumed. See
+below.
 
-## Stato di fatto: cosa è stato fatto, in che ordine reale
+## Status of the work: what was done, in what order
 
-Il piano numera PR 0-12. L'ordine reale eseguito è vicino a quello, con
-deviazioni esplicite (sezione successiva). Cronologia:
+The plan numbers PR 0-12. The real order executed is close to that, with
+explicit deviations (next section). Timeline:
 
-| Fase | Commit chiave | Contenuto |
+| Phase | Key commit | Contents |
 |---|---|---|
-| Spike pre-piano | `040bd21` | Transport ZMQ verso kernel reale, ToolWindow -- prova che il transport funziona, non ancora ports/adapters |
-| PR 1 | `0414604` | `jupyter-domain`: modello notebook, DTO nbformat, `NotebookRepository` (porta) |
-| PR 2 | `32a14b2` | `jupyter-application`: `KernelGateway` (porta), use case, `ExecutionEvent` -- **deviazione**: `KernelId`/`KernelSpec` finiscono qui, non in `jupyter-domain` come da piano (vedi sotto) |
-| PR 3 | `639050f`, `ac548c4`, `e91e079`, `e74907b` | `jupyter-infrastructure`: `JupyterKernelGateway` su ZMQ reale, handshake `kernel_info` per il late-joiner iopub, fix starvation del canale `control` durante `Interrupt` |
-| PR 4 | `0366a84`, `543ad2d`, `4b0b8ff`, `66e6c03`, `bad6042` | `jupyter-platform`: `IntellijNotebookRepository`, `JupyterFileEditorProvider` -- debito `NotebookId`=path tracciato esplicitamente, fix parsing `source` come array di righe |
-| PR 5 | `f4c1664`, `29aa8fc`, `c1de01d`, `776eb27` | `NotebookEditorPanel`/`CodeCellView`/`MarkdownCellView`, editor nativi IntelliJ per le CodeCell, test di dispose da EDT |
+| Pre-plan spike | `040bd21` | ZMQ transport to a real kernel, ToolWindow -- proof the transport works, not yet ports/adapters |
+| PR 1 | `0414604` | `jupyter-domain`: notebook model, nbformat DTOs, `NotebookRepository` (port) |
+| PR 2 | `32a14b2` | `jupyter-application`: `KernelGateway` (port), use cases, `ExecutionEvent` -- **deviation**: `KernelId`/`KernelSpec` end up here, not in `jupyter-domain` per the plan (see below) |
+| PR 3 | `639050f`, `ac548c4`, `e91e079`, `e74907b` | `jupyter-infrastructure`: `JupyterKernelGateway` over real ZMQ, `kernel_info` handshake for the iopub late-joiner, fix for `control` channel starvation during `Interrupt` |
+| PR 4 | `0366a84`, `543ad2d`, `4b0b8ff`, `66e6c03`, `bad6042` | `jupyter-platform`: `IntellijNotebookRepository`, `JupyterFileEditorProvider` -- `NotebookId`=path debt tracked explicitly, fix for parsing `source` as a line array |
+| PR 5 | `f4c1664`, `29aa8fc`, `c1de01d`, `776eb27` | `NotebookEditorPanel`/`CodeCellView`/`MarkdownCellView`, native IntelliJ editors for CodeCells, EDT dispose tests |
 | PR 6 | `b23509d`, `b92254a`, `6260876` | `NotebookController` MVI (`state`/`events`), `NotebookUiState`, `NotebookIntent` |
-| Wiring PR3+5+6 | `c73e7c2`, `b60a2f1`, `2c05788`, `0b5757d` | Non una PR numerata: collega editor nativi + controller + kernel gateway reale in `JupyterFileEditor`. Output MINIMALE ed ESPLICITAMENTE TEMPORANEO (testo grezzo) |
-| Link cliccabili + Run All | `9142377`, `e576749` | Non una PR numerata -- **deviazione deliberata da PR7**: invece di JCEF, URL `http`/`https` cliccabili nell'output (motivato dall'uso reale: testo con URL, non HTML ricco) + esecuzione sequenziale con `stop_on_error` |
-| Editing + salvataggio + reload esterno | `3c4df98`, `73a4ab4`, `683892b` | Non una PR numerata -- chiude il buco lasciato aperto da PR4 (salvataggio pianificato, mai fatto) e PR5 (editor nativi creati ma senza editing collegato) |
+| PR3+5+6 wiring | `c73e7c2`, `b60a2f1`, `2c05788`, `0b5757d` | Not a numbered PR: connects native editors + controller + real kernel gateway in `JupyterFileEditor`. Output MINIMAL and EXPLICITLY TEMPORARY (raw text) |
+| Clickable links + Run All | `9142377`, `e576749` | Not a numbered PR -- **deliberate deviation from PR7**: `http`/`https` URLs clickable in output instead of JCEF (motivated by real usage: text with URLs, not rich HTML) + sequential execution with `stop_on_error` |
+| Editing + saving + external reload | `3c4df98`, `73a4ab4`, `683892b` | Not a numbered PR -- closes the gap left open by PR4 (saving planned, never done) and PR5 (native editors created but with no editing wired up) |
+| (e1) -- reconstructable panel + control placement | `e767a38`, `9b86e48` | Not a numbered PR -- `NotebookEditorPanel.updateCells` re-syncs the panel against a new `Notebook` snapshot instead of building once and staying fixed; `notebookToolbar`/`cellToolbar` named as the defined home for future controls |
+| (c) -- structural cell editing | `62aff8f`, `d9c67ce`, `67ed702` | `NotebookIntent.InsertCell`/`DeleteCell`/`MoveCell`, UI controls (`+ Code Cell`/`+ Markdown Cell`, Delete/Up/Down), cycle-stress + on-disk round-trip tests |
+| (e2) -- visual pass | `ec4a499`, `fbfc7b1` | Platform color/border/font tokens, per-cell frame with selected/running border, Jupyter-style execution label, scroll fix (single scrollbar, wrap-aware auto-height), cell selection wired to click/Tab-focus, hover-based control discoverability |
 
-PR 0 (Gradle multi-modulo + `ArchitectureTest` come step standalone) non è
-mai stata fatta come fase a sé: il primo commit reale è già PR 1
-(`jupyter-domain`), e l'`ArchitectureTest` grep-based è stato aggiunto
-modulo per modulo, incrementalmente, non tutto insieme all'inizio. Nessun
-impatto pratico -- il risultato finale (moduli con dependency rule
-verificate) è lo stesso -- ma vale annotarlo per chi cerca un commit "PR 0"
-che non esiste.
+PR 0 (multi-module Gradle + `ArchitectureTest` as a standalone step) was
+never done as a phase on its own: the first real commit is already PR 1
+(`jupyter-domain`), and the grep-based `ArchitectureTest` was added module
+by module, incrementally, not all at once at the start. No practical
+impact -- the end result (modules with verified dependency rules) is the
+same -- but worth noting for anyone looking for a "PR 0" commit that
+doesn't exist.
 
-## Deviazioni dal piano originale
+## Deviations from the original plan
 
 1. **`KernelId`/`KernelSpec`/`KernelGateway`/`KernelMessage`/
-   `ExecuteRequest`/`ExecutionEvent` vivono in `jupyter-application`, non
-   in `jupyter-domain`.** Il piano (§5 Domain Model Summary, §6 Ports)
-   li elenca concettualmente nel dominio, insieme a `Notebook`
-   (`KernelSession` come Kernel Aggregate). `KernelId.kt` porta un
-   commento esplicito: "Lives here, not in jupyter-domain, because this PR
+   `ExecuteRequest`/`ExecutionEvent` live in `jupyter-application`, not
+   `jupyter-domain`.** The plan (§5 Domain Model Summary, §6 Ports) lists
+   them conceptually in the domain, alongside `Notebook`
+   (`KernelSession` as the Kernel Aggregate). `KernelId.kt` carries an
+   explicit comment: "Lives here, not in jupyter-domain, because this PR
    is scoped to not touch jupyter-domain... Moving it there is future
-   work, not a judgment call being made here." Mai spostato dopo PR2. Non
-   blocca nulla di funzionale oggi; impatta solo la purezza
-   dell'architettura rispetto al piano. Non incluso nella roadmap
-   rivista sotto perché nessun lavoro reale ne dipende -- da fare solo se
-   e quando serve davvero (es. un secondo consumer del dominio che non
-   dovrebbe conoscere `jupyter-application`).
-2. **PR7 (JCEF) deliberatamente rimandata oltre quanto già previsto**,
-   sostituita da link cliccabili nell'output (vedi tabella sopra). L'uso
-   reale accertato (output = testo con URL, non grafici/HTML) rende JCEF
-   un investimento con ritorno basso rispetto al costo (prima superficie
-   di contenuto non fidato del piano, CSP, resource handler, sandboxing).
-   Non tolta dalla roadmap -- vedi PR 7 nel piano originale -- solo
-   posposta.
-3. **Editing strutturale delle celle non è mai stato affrontato.** PR5 lo
-   escludeva esplicitamente dal proprio scope ("Cell insertion/
-   deletion/reordering is explicitly OUT OF SCOPE"). Non è stato
-   ripreso da nessun lavoro successivo. È il punto (c) della roadmap
-   rivista sotto.
-4. **Alcune porte elencate dal piano (§6) non esistono come porte
-   esplicite**: `KernelProcessLauncher` esiste ma come classe concreta
-   in `jupyter-infrastructure`, non come interfaccia; `Clock`,
+   work, not a judgment call being made here." Never moved since PR2.
+   Doesn't block anything functional today; only affects architectural
+   purity relative to the plan. Not included in the revised roadmap below
+   because no real work depends on it -- to be done only if and when it's
+   actually needed (e.g. a second domain consumer that shouldn't know
+   about `jupyter-application`).
+2. **PR7 (JCEF) deliberately deferred further than originally planned**,
+   replaced by clickable links in output (see table above). Confirmed real
+   usage (output = text with URLs, not charts/HTML) makes JCEF a low-return
+   investment relative to its cost (the plan's first surface of untrusted
+   content, CSP, resource handler, sandboxing). Not removed from the
+   roadmap -- see PR 7 in the original plan -- just postponed.
+3. **Structural cell editing was never addressed until (c) below.** PR5
+   explicitly excluded it from its own scope ("Cell insertion/
+   deletion/reordering is explicitly OUT OF SCOPE"). Not picked up by any
+   subsequent work until (c).
+4. **Some ports listed in the plan (§6) don't exist as explicit ports**:
+   `KernelProcessLauncher` exists but as a concrete class in
+   `jupyter-infrastructure`, not an interface; `Clock`,
    `IdGenerator`, `OutputRenderer`, `ResourceResolver`,
-   `NotebookSerializer` non sono mai stati creati. Non è un debito --
-   sono porte che servono solo quando arriva il lavoro che le userebbe
-   (`OutputRenderer` è PR7/JCEF, `Clock`/`IdGenerator` servono per test
-   deterministici che non sono ancora stati scritti). Annotato qui perché
-   chi legge il piano e cerca quei file non li troverà, e deve sapere
-   perché.
+   `NotebookSerializer` were never created. Not a debt -- these are ports
+   that are only needed once the work that would use them arrives
+   (`OutputRenderer` is PR7/JCEF, `Clock`/`IdGenerator` are for
+   deterministic tests that haven't been written yet). Noted here because
+   whoever reads the plan and looks for those files won't find them, and
+   should know why.
 
-## Debito tecnico (registro unico)
+## Technical debt (single registry)
 
-Raccolto da commenti sparsi nel codice e da README "Punti fragili noti",
-qui in un solo posto.
+Collected from scattered code comments and the README's "Known fragile
+points", here in one place.
 
-### Aperto
+### Open
 
-- **`NotebookId` = path assoluto del file** (`IntellijNotebookRepository.kt`).
-  Rinominare/spostare il file, o aprire lo stesso notebook da un'altra
-  macchina/progetto, rompe silenziosamente la risoluzione (`resolve()`
-  lancia "no such notebook file"). Va bene per lo scope attuale
-  (single-repository, single-project, utente singolo) -- servirà un id
-  stabile vero (`VirtualFile.getUrl()` tracciato attraverso il rename/move
-  eventing di IntelliJ, o un path relativo al progetto) se/quando emerge
-  un caso multi-progetto.
-- **Round-trip `source`: array→stringa, sempre.** nbformat permette
-  `source` sia come stringa sia come array di righe (la maggior parte dei
-  notebook salvati da Jupyter reale usa la forma array). Questo codebase
-  normalizza in lettura e scrive SEMPRE in forma stringa al salvataggio,
-  a prescindere dalla forma originale -- intenzionale (nbformat non
-  richiede di preservare quale forma fosse), ma conseguenza pratica da
-  tenere a mente: il primo salvataggio di un notebook originariamente in
-  forma array riscrive la forma di `source` per ogni cella, producendo un
-  diff git grande anche a zero modifiche di contenuto reale.
-- **Starvation shell/iopub su esecuzione concorrente di celle nello stesso
-  kernel** (`JupyterKernelGateway.kt`). Il canale `control` ha un thread
-  dedicato apposta per risolvere "Interrupt non fa nulla" durante una
-  cella in esecuzione. `shell` e `iopub` condividono ancora un thread --
-  va bene oggi perché una sola cella esegue alla volta per sessione. Se/
-  quando arriva esecuzione concorrente di più celle sullo stesso kernel,
-  serve lo stesso trattamento (thread dedicato o coda non bloccante) per
-  evitare che un `execute_request` in coda resti affamato dietro il poll
-  loop di un'altra cella -- stessa forma dello starvation già risolto per
-  `interrupt()`, su un socket diverso. Nessun lavoro nella roadmap rivista
-  introduce esecuzione concorrente di celle, quindi non urgente, ma va
-  ricordato se emerge quel bisogno.
-- **Ctrl+S/Cmd+S nativo non raggiunge il salvataggio del notebook.**
-  Verificato via bytecode decompilato: l'azione a cui la keymap di
-  default lega quella scorciatoia in questa piattaforma pinnata è
-  `SaveAll`, non `SaveDocument`, e chiama solo
-  `FileDocumentManager.saveAllDocuments()`, che salva solo `Document`
-  registrati su un `VirtualFile` -- quelli delle CodeCell non lo sono, di
-  proposito. Bottone "Save Notebook" esplicito è il meccanismo garantito
-  oggi; uno shortcut locale best-effort è già presente ma non copre tutti
-  gli stati di focus. Punto (d) della roadmap rivista.
-- **Editing strutturale assente** (vedi deviazione 3 sopra) -- punto (c)
-  della roadmap rivista.
-- **UI del notebook editor ancora un placeholder minimale** -- punto (e)
-  della roadmap rivista.
-- **Race sulle porte ZMQ**: porte chiuse prima che il kernel le riapra.
-  Prassi standard (`jupyter_client` fa lo stesso) ma occasionalmente
-  flaky. Non risolto.
-- **Discoverability**: IntelliJ 2025.1 bundla un plugin Jupyter proprio
-  (`intellij.jupyter`) che accetta anch'esso `.ipynb`; entrambi i
-  provider usano `HIDE_DEFAULT_EDITOR` non `HIDE_OTHER_EDITORS`, quindi
-  chi apre un `.ipynb` per la prima volta vede di default la tab del
-  plugin bundled, non "Jupyter Notebook". Non risolto, solo annotato --
-  prossimo tentativo se diventa un problema reale: `<fileEditorProvider
-  order="first">`.
+- **`NotebookId` = the file's absolute path** (`IntellijNotebookRepository.kt`).
+  Renaming/moving the file, or opening the same notebook from a different
+  machine/project, silently breaks resolution (`resolve()` throws "no such
+  notebook file"). Fine for the current scope (single-repository,
+  single-project, single user) -- will need a real stable id
+  (`VirtualFile.getUrl()` tracked through IntelliJ's own rename/move
+  eventing, or a project-relative path) if/when a multi-project case shows
+  up.
+- **`source` round-trip: array→string, always.** nbformat allows `source`
+  as either a string or an array of per-line strings (most notebooks saved
+  by real Jupyter use the array form). This codebase normalizes on read and
+  ALWAYS writes the string form on save, regardless of the original form --
+  intentional (nbformat doesn't require preserving which form it was), but
+  a practical consequence worth remembering: the first save of a notebook
+  originally in array form rewrites `source`'s form for every cell,
+  producing a large git diff even with zero real content changes.
+- **shell/iopub starvation under concurrent cell execution on the same
+  kernel** (`JupyterKernelGateway.kt`). The `control` channel has its own
+  dedicated thread specifically to fix "Interrupt does nothing" during a
+  running cell. `shell` and `iopub` still share one thread -- fine today
+  because only one cell executes at a time per session. If/when concurrent
+  execution of multiple cells on the same kernel arrives, it needs the same
+  treatment (a dedicated thread or a non-blocking queue) to prevent a
+  queued `execute_request` from starving behind another cell's poll loop --
+  the same shape of starvation already fixed for `interrupt()`, on a
+  different socket. Nothing in the revised roadmap introduces concurrent
+  cell execution, so not urgent, but worth remembering if that need
+  emerges.
+- **Native Ctrl+S/Cmd+S doesn't reach saving the notebook.** Verified via
+  decompiled bytecode: the action this pinned platform's default keymap
+  binds that shortcut to is `SaveAll`, not `SaveDocument`, and it only
+  calls `FileDocumentManager.saveAllDocuments()`, which saves only
+  `Document`s registered against a `VirtualFile` -- CodeCells' aren't, on
+  purpose. An explicit "Save Notebook" button is the guaranteed mechanism
+  today; a best-effort local shortcut already exists but doesn't cover
+  every focus state. Point (d) of the revised roadmap.
+- **UI polish gaps remain** -- (e2) covered platform tokens, cell
+  structure, scroll, selection, and control discoverability, but
+  deliberately left out: real `ActionToolbar`/icons instead of text
+  `JButton`s, execution-indicator components more idiomatic than a colored
+  border (`AnimatedIcon`/`JBLoadingPanel`), and scroll virtualization for
+  very long notebooks (not measured to be a real problem yet -- see (e2)'s
+  own entry below). Not urgent, no roadmap letter assigned; revisit only if
+  real usage shows a need.
+- **ZMQ port race**: ports closed before the kernel reopens them. Standard
+  practice (`jupyter_client` does the same) but occasionally flaky. Not
+  fixed.
+- **Discoverability**: IntelliJ 2025.1 bundles its own Jupyter plugin
+  (`intellij.jupyter`) which also accepts `.ipynb`; both providers use
+  `HIDE_DEFAULT_EDITOR` not `HIDE_OTHER_EDITORS`, so whoever opens an
+  `.ipynb` for the first time sees the bundled plugin's tab by default, not
+  "Jupyter Notebook". Not fixed, only annotated -- next thing to try if it
+  becomes a real problem: `<fileEditorProvider order="first">`.
 
-### Risolto (tracciato per memoria storica)
+### Resolved (tracked for historical memory)
 
-- Late-joiner SUB (PR3): `Thread.sleep(300)` sostituito da handshake reale
-  `kernel_info_request`/iopub-idle. 0/15 fallimenti misurati contro 7/20
-  senza attesa.
-- Starvation del canale `control` durante `Interrupt` (PR3): risolto
-  isolando `control` su un thread dedicato, separato da `shell`/`iopub`.
-- Duplicato `dev.jupyterspike.kernel.ExecutionEvent` nel modulo plugin
-  (pre-PR2): il ToolWindow ora importa il tipo reale da
-  `dev.jupyterspike.application.kernel`, nessun duplicato residuo.
+- Late-joiner SUB (PR3): `Thread.sleep(300)` replaced with a real
+  `kernel_info_request`/iopub-idle handshake. 0/15 failures measured
+  against 7/20 with no wait.
+- `control` channel starvation during `Interrupt` (PR3): fixed by isolating
+  `control` on a dedicated thread, separate from `shell`/`iopub`.
+  Duplicate `dev.jupyterspike.kernel.ExecutionEvent` in the plugin module
+  (pre-PR2): the ToolWindow now imports the real type from
+  `dev.jupyterspike.application.kernel`, no duplicate left.
+- **`NotebookEditorPanel` built once and stayed fixed** (PR5 debt): fixed
+  by (e1)'s `updateCells`, which re-syncs the panel against any new
+  `Notebook` snapshot incrementally.
+- **Structural cell editing absent**: fixed by (c) -- see the roadmap
+  entry below.
+- **Notebook editor UI a minimal placeholder**: fixed by (e2) -- see the
+  roadmap entry below (scroll virtualization for very long notebooks
+  intentionally left open, moved to the open debt list above).
 
-### Note operative (non debiti, promemoria build)
+### Operational notes (not debts, build reminders)
 
-- `kotlinx-serialization-json` è `implementation` in `jupyter-infrastructure`
-  -- se compare `NoSuchMethodError` a runtime, passare a `compileOnly`
-  (la piattaforma ne bundla già una versione).
-- `kotlinx-coroutines` non va mai dichiarato nel modulo plugin (lo fornisce
-  la piattaforma).
-- Versione piattaforma `2025.1.3` in `gradle.properties` è un segnaposto,
-  verificarla prima di ogni build.
+- `kotlinx-serialization-json` is `implementation` in
+  `jupyter-infrastructure` -- if a `NoSuchMethodError` shows up at runtime,
+  switch it to `compileOnly` (the platform already bundles a version).
+- `kotlinx-coroutines` must never be declared in the plugin module (the
+  platform provides it).
+- Platform version `2025.1.3` in `gradle.properties` is a placeholder,
+  verify it before every build.
 
-## Roadmap rivista: lavori rimanenti
+## Revised roadmap: remaining work
 
-Ordinata secondo l'uso reale (sezione ordine proposto in fondo), non
-secondo la numerazione del piano originale.
+Ordered by real usage (proposed order section at the bottom), not by the
+original plan's numbering.
 
-### (a) Link cliccabili nell'output -- ✅ FATTO
+### (a) Clickable links in output -- ✅ DONE
 
-Commit `9142377`. Riportato qui solo per completezza del formato
-"scope/criteri/rischi" richiesto, non è più lavoro da pianificare.
+Commit `9142377`. Reported here only for completeness of the required
+"scope/criteria/risks" format, no longer work to plan.
 
-**Scope realizzato**: `CodeCellView` usa `JEditorPane` HTML al posto di
-`JTextArea`. Solo URL `http`/`https` diventano `<a href>`; qualunque altro
-schema (`javascript:`, `file:`, `data:`...) resta testo semplice, sia al
-rendering sia -- controllo indipendente, seconda barriera -- al click
+**Scope delivered**: `CodeCellView` uses an HTML `JEditorPane` instead of
+`JTextArea`. Only `http`/`https` URLs become `<a href>`; any other scheme
+(`javascript:`, `file:`, `data:`...) stays plain text, both at rendering
+and -- an independent, second barrier -- at click time
 (`isAllowedLinkScheme`).
 
-**Criteri di accettazione (verificati)**: URL http/https riconosciuti e
-cliccabili; URL con schema pericoloso mai cliccabili; testo senza URL
-invariato. Test in `CodeCellViewTest`.
+**Acceptance criteria (verified)**: http/https URLs recognized and
+clickable; URLs with a dangerous scheme never clickable; text without URLs
+unchanged. Tests in `CodeCellViewTest`.
 
-**Rischi incontrati**: nessuno bloccante. `BrowserUtil.browse()` verificato
-via bytecode decompilato prima dell'uso.
+**Risks encountered**: none blocking. `BrowserUtil.browse()` verified via
+decompiled bytecode before use.
 
-### (b) Run All / esecuzione sequenziale con stop al primo errore -- ✅ FATTO
+### (b) Run All / sequential execution stopping at the first error -- ✅ DONE
 
-Commit `e576749`. Riportato per lo stesso motivo di (a).
+Commit `e576749`. Reported for the same reason as (a).
 
-**Scope realizzato**: `NotebookIntent.ExecuteAll` esegue ogni CodeCell in
-ordine, una alla volta, fermandosi al primo `ExecutionEvent.Error`
-(`stop_on_error`, comportamento di default di Jupyter reso esplicito).
-`Interrupt` durante Run All cancella l'intera sequenza
-(`NotebookController.runAllJob`), non solo la cella in corso.
+**Scope delivered**: `NotebookIntent.ExecuteAll` runs every CodeCell in
+order, one at a time, stopping at the first `ExecutionEvent.Error`
+(`stop_on_error`, Jupyter's own default behavior made explicit).
+`Interrupt` during Run All cancels the whole sequence
+(`NotebookController.runAllJob`), not just the cell in flight.
 
-**Criteri di accettazione (verificati)**: ordine di esecuzione rispettato;
-stop al primo errore, celle successive mai eseguite; Interrupt ferma
-tutto; `executingCells` mai con più di una cella durante Run All. Test in
-`NotebookControllerTest` e `JupyterFileEditorControllerWiringTest`
-(incluso un test con kernel Python reale, 3 celle di cui una fallisce).
+**Acceptance criteria (verified)**: execution order respected; stop at
+first error, subsequent cells never run; Interrupt stops everything;
+`executingCells` never has more than one cell during Run All. Tests in
+`NotebookControllerTest` and `JupyterFileEditorControllerWiringTest`
+(including a test with a real Python kernel, 3 cells one of which fails).
 
-**Rischi incontrati**: nessuno bloccante.
+**Risks encountered**: none blocking.
 
-### (c) Editing strutturale: aggiungere, eliminare, riordinare celle
+### (c) Structural editing: insert, delete, reorder cells -- ✅ DONE
 
-**Scope**:
-- Nuovi `NotebookIntent` (nomi indicativi): `InsertCell`, `DeleteCell`,
-  `MoveCell` -- mutazioni pure in memoria come `UpdateSource`, stesso
-  pattern (no repository, `isDirty = true`).
-- Nuovi use case in `jupyter-application` analoghi a `UpdateCellSource`
-  per la mutazione della lista celle del `Notebook`.
-- `NotebookEditorPanel` deve smettere di essere "costruito una volta,
-  fisso" (debito esplicito, PR5) e diventare capace di
-  aggiungere/rimuovere/riordinare i propri componenti Swing a runtime,
-  con gestione Disposer corretta per ogni `CodeCellView`
-  aggiunto/rimosso -- mai un leak di Editor nativo, mai un doppio
-  dispose.
-- UI: controlli per aggiungere cella (dove? probabilmente sotto ogni
-  cella, o in coda al notebook), eliminare cella (per-cella), riordinare.
-  Riordino: raccomando frecce su/giù come primo passo, non drag&drop
-  (vedi rischi) -- decisione finale spetta a (e), vedi ordine proposto.
-- `NotebookUiState.selectedCell` esiste già ma non risulta ancora
-  collegato a un'azione UI reale -- verificare/completare come
-  prerequisito, serve per sapere "dove" inserire/eliminare.
-- Reload da modifica esterna (già implementato, punto fuori scope per
-  cambiamenti strutturali) resta invariato: un cambiamento strutturale
-  *esterno* al file resta non supportato (avviso, non reload) anche dopo
-  questo lavoro -- è un caso diverso da un editing strutturale *locale*,
-  che invece diventa supportato.
+Commits `62aff8f`, `d9c67ce`, `67ed702`.
 
-**Criteri di accettazione**:
-- Aggiungere una cella (codice o markdown) in una posizione qualsiasi
-  aggiorna stato e UI; la nuova cella è immediatamente editabile/eseguibile
-  se di tipo codice.
-- Eliminare una cella la rimuove da stato e UI; il suo Editor nativo (se
-  CodeCell) viene disposed correttamente -- verificabile con lo stesso
-  pattern `EditorFactory.getInstance().allEditors` già usato nei test
-  esistenti (`JupyterFileEditorProviderTest`).
-- Riordinare celle aggiorna l'ordine in memoria e visivamente; l'ordine
-  persiste al salvataggio (array `cells` nell'ordine giusto nel `.ipynb`).
-- **Test di ciclo, non solo di singola operazione**: aggiungere ed
-  eliminare celle ripetutamente (es. 30 cicli add/delete) in una sessione
-  e verificare che `EditorFactory.getInstance().allEditors` torni
-  esattamente al conteggio di partenza dopo ogni ciclo. Il rischio reale
-  qui non è la singola add/delete (quella la si nota subito se rotta) --
-  è il leak che si accumula silenziosamente sessione lunga dopo sessione
-  lunga, mai al primo colpo. Un test che verifica solo "elimino una
-  cella, il suo Editor sparisce" non lo cattura.
-- nbformat prodotto resta valido (riparsabile da `NotebookJsonCodec`).
-- Undo/redo: il piano originale (PR5) lo cita come acceptance criterion
-  mai implementato. Decisione esplicita richiesta qui: raccomando di
-  **rimandarlo ancora**, annotato -- l'uso reale (utente singolo,
-  esecuzione step-by-step, non refactoring di codice) non lo rende
-  urgente, e aggiungerlo qui rischia di raddoppiare lo scope di questo
-  lavoro.
+**Scope delivered**: `NotebookIntent.InsertCell`/`DeleteCell`/`MoveCell` --
+pure in-memory mutations like `UpdateSource`, same pattern (no repository,
+`isDirty = true`). `NotebookController` translates each into a `Notebook`
+mutation. New cell ids are a fresh `UUID`, same precedent
+`NotebookMapper` already uses for nbformat cells missing an id -- no
+dedicated `IdGenerator` port was added, matching the plan's own §6 note
+that such a port is only needed once something uses it.
+`InsertCell.afterCellId == null` inserts at the head; an id no longer
+present appends at the tail instead of throwing. Deleting the selected
+cell moves selection to the cell that slides into its place (or the new
+last cell, or `null` if the notebook is now empty) -- never a dangling
+`CellId`. `DeleteCell`/`MoveCell` on a currently-executing cell are an
+explicit no-op -- decided, not left undefined: rejecting avoids a race
+with output still arriving on `events` for a cell the UI would have
+already stopped rendering, and there's no synchronous cancellation
+available inline. `MoveCell` takes a direction (UP/DOWN) rather than a
+target index, matching the arrow-button UI recommended below, and is
+trivially safe at the list boundaries (a no-op). `NotebookEditorPanel`'s
+(e1) sync already reused `CodeCellView`s on reorder via id-based matching,
+no extra work needed -- verified with a dedicated test instead of assumed.
+UI: `+ Code Cell`/`+ Markdown Cell` in the notebook toolbar (originally
+always appending at the tail, since selection wasn't wired to any UI
+action yet -- see (e2), which later changed this to "after the selected
+cell" once it was); Delete/Up/Down per cell, on both `CodeCellView` and
+`MarkdownCellView`. Reordering uses arrow buttons, not drag&drop, as
+planned below. Undo/redo deliberately deferred again, as recommended
+below -- real usage (single user, step-by-step execution, not code
+refactoring) doesn't make it urgent.
 
-**Rischi noti**:
-- **Il rischio vero non è l'editing, è il lifecycle degli Editor nativi
-  sotto uso ripetuto.** `CodeCellView.dispose()` chiama
-  `EditorFactory.getInstance().releaseEditor(editor)` dentro
-  `ApplicationManager.getApplication().invokeAndWait { ... }` --
-  necessario perché `releaseEditor()` pretende EDT, ma
-  `Disposer.dispose()` non garantisce di essere chiamato da EDT. Finora
-  quel percorso viene esercitato una volta per file (chiusura del tab).
-  Con editing strutturale, `DeleteCell` lo esercita ad ogni singola
-  eliminazione -- lo stesso percorso, ma su un ordine di grandezza di
-  chiamate in più nella stessa sessione. Un bug di threading o di doppio
-  dispose che oggi non si manifesta mai (un solo dispose per file, quasi
-  sempre già su EDT perché la chiusura di un tab lo è) può diventare
-  visibile solo dopo N eliminazioni ravvicinate. Non c'è un pezzo di
-  codice nuovo da scrivere per "risolverlo" prima di iniziare -- il punto
-  è che il criterio di accettazione sopra (test di ciclo) è quello che
-  lo cattura, non una review del codice esistente.
-- Drag&drop per il riordino in Swing/IntelliJ Platform è complesso da
-  fare bene (drop target, feedback visivo) -- rischio concreto di scope
-  creep se non si fissa da subito l'alternativa più semplice (frecce
-  su/giù) come primo passo, rimandando drag&drop a un lavoro separato se
-  mai servirà.
-- Default per "che tipo di cella creare quando aggiungo" non deciso --
-  probabilmente CodeCell (l'uso reale è script step-by-step), ma va
-  deciso esplicitamente, non lasciato implicito nel codice.
+**Acceptance criteria (verified)**: inserting a cell at the head, middle,
+or tail produces the right order; deleting a cell removes it from state
+and UI with a sane `selectedCell`, its native Editor (if a CodeCell)
+disposed correctly; reordering updates order in memory, visually, and on
+save (`.ipynb` `cells` array in the right order) -- and reuses the
+existing `CodeCellView`, verified by asserting the same instance survives
+a reorder, not just "no crash". **Cycle test, not just a single
+operation**: `NotebookEditorPanelLifecycleTest` runs 30 iterations of
+InsertCell x2 + MoveCell + DeleteCell x2 through a real
+`NotebookController`, verifying `EditorFactory.getInstance().allEditors`
+and the Disposer tree return exactly to baseline after every cycle -- the
+real risk here was never the single add/delete (obvious immediately if
+broken), it's the leak that accumulates silently session after session,
+which only a cycle test catches. `IntellijNotebookRepositoryTest` verifies
+a structurally-edited notebook round-trips through a real save + reload
+with a fresh repository instance, and stays nbformat-valid
+(re-parseable).
 
-### (d) Integrazione Cmd+S/Ctrl+S con il notebook editor
+**Risks encountered**: none blocking. The real risk this section flagged
+in advance -- native Editor lifecycle under repeated
+`DeleteCell`/`MoveCell` use, an order of magnitude more dispose calls per
+session than PR5 ever exercised -- is exactly what the cycle test above
+was built to catch, and it passed clean.
 
-**Vincolo di partenza (accertato, non ipotesi)**: `SaveAllAction` (a cui
-la keymap di default lega Ctrl+S/Cmd+S in questa piattaforma pinnata --
-non `SaveDocument`, verificato in `keymaps/$default.xml`) chiama solo
-`FileDocumentManager.saveAllDocuments()`, che salva esclusivamente
-`Document` registrati su un `VirtualFile`. I `Document` dei `CodeCellView`
-non lo sono, di proposito (il source vive nel modello di dominio, non su
-disco, finché non c'è un Save esplicito) -- quindi Ctrl+S nativo non può
-strutturalmente raggiungere il salvataggio del notebook senza un
-cambiamento più profondo di quanto fatto finora.
+### (d) Cmd+S/Ctrl+S integration with the notebook editor
 
-**Scope (opzioni da valutare, non ancora una decisione)**:
-1. Tenere lo stato attuale: bottone Save esplicito + shortcut locale
-   best-effort legato dinamicamente a `SaveAll` (già fatto, scoped al
-   focus tree dell'editor). Costo zero, ma inaffidabile quando il focus
-   non è dentro l'Editor di una cella.
-2. Shortcut locale più aggressivo: `registerCustomShortcutSet` con
-   `WHEN_IN_FOCUSED_WINDOW` invece che scoped stretto al focus tree --
-   copre più stati di focus (es. click su un bottone della toolbar) ma
-   rischia di intercettare Ctrl+S anche quando l'utente si aspetta il
-   comportamento di default altrove nella stessa finestra IDE.
-3. Rendere i `Document` delle CodeCell davvero VFS-backed: cambiamento
-   architetturale profondo, probabilmente sproporzionato rispetto al
-   valore -- il bottone Save già copre bene l'uso reale (utente singolo,
-   non un workflow "Ctrl+S ossessivo" da editing di codice tradizionale).
-4. `FileDocumentManagerListener`/hook pre-salvataggio globale: da
-   investigare se esiste un extension point che si attiva prima che
-   l'IDE tenti `saveAllDocuments()`, per agganciarci il Save del
-   notebook -- non verificato in questo lavoro.
+**Starting constraint (confirmed, not a hypothesis)**: `SaveAllAction`
+(what the default keymap binds Ctrl+S/Cmd+S to on this pinned platform --
+not `SaveDocument`, verified in `keymaps/$default.xml`) only calls
+`FileDocumentManager.saveAllDocuments()`, which saves exclusively
+`Document`s registered against a `VirtualFile`. CodeCell `Document`s
+aren't, on purpose (the source lives in the domain model, not on disk,
+until an explicit Save runs) -- so native Ctrl+S/Cmd+S structurally cannot
+reach this editor's save path without a deeper change than anything done
+so far.
 
-Raccomandazione: opzione 2 come primo passo pragmatico; opzione 4 solo se
-2 si dimostra insufficiente nell'uso reale; 3 solo se emerge un bisogno
-concreto che 1/2/4 non coprono.
+**Scope (options to evaluate, not a decision yet)**:
+1. Keep the current state: explicit Save button + best-effort local
+   shortcut dynamically bound to `SaveAll` (already done, scoped to the
+   editor's own focus tree). Zero cost, but unreliable when focus isn't
+   inside a cell's Editor.
+2. A more aggressive local shortcut: `registerCustomShortcutSet` with
+   `WHEN_IN_FOCUSED_WINDOW` instead of scoped tightly to the focus tree --
+   covers more focus states (e.g. clicking a toolbar button) but risks
+   intercepting Ctrl+S even when the user expects default behavior
+   elsewhere in the same IDE window.
+3. Make CodeCell `Document`s genuinely VFS-backed: a deep architectural
+   change, probably disproportionate to the value -- the Save button
+   already covers real usage well (single user, not an "obsessive Ctrl+S"
+   traditional code-editing workflow).
+4. A global `FileDocumentManagerListener`/pre-save hook: worth
+   investigating whether an extension point fires before the IDE attempts
+   `saveAllDocuments()`, to hook the notebook's Save there -- not verified
+   in this work.
 
-**Criteri di accettazione**:
-- Con focus in un punto qualsiasi dell'editor notebook (non solo dentro
-  una cella), Ctrl+S/Cmd+S salva.
-- Nessuna interferenza con Ctrl+S in altri editor della stessa finestra
-  IDE quando il focus è lì.
-- Il bottone Save esplicito resta comunque garantito, a prescindere dal
-  successo del tentativo di intercettazione -- non deve mai regredire.
+Recommendation: option 2 as a pragmatic first step; option 4 only if 2
+proves insufficient in real usage; 3 only if a concrete need emerges that
+1/2/4 don't cover.
 
-**Rischi noti**:
-- Comportamento della keymap/dispatch di IntelliJ Platform in quest'area
-  non è completamente documentato pubblicamente -- richiede altra verifica
-  via bytecode decompilato, stessa disciplina già usata, non assunzioni.
-- Possibile conflitto quando l'utente ha aperte sia la tab "Jupyter
-  Notebook" sia quella del plugin Jupyter bundled di IntelliJ per lo
-  stesso file (problema di discoverability già annotato) -- comportamento
-  di Ctrl+S in quello scenario non ovvio.
-- **Valore/rischio basso**: dato che il bottone Save già copre il caso
-  reale, questo lavoro rischia di essere rifinitura cosmetica -- vale la
-  pena confermare con l'utente prima di investirci, non darlo per
-  scontato come priorità.
+**Acceptance criteria**:
+- With focus anywhere in the notebook editor (not just inside a cell),
+  Ctrl+S/Cmd+S saves.
+- No interference with Ctrl+S in other editors in the same IDE window when
+  focus is there.
+- The explicit Save button remains guaranteed regardless of whether the
+  interception attempt succeeds -- must never regress.
 
-### (e) Revisione UI del notebook editor
+**Known risks**:
+- IntelliJ Platform's keymap/dispatch behavior in this area isn't fully
+  documented publicly -- needs further verification via decompiled
+  bytecode, same discipline already used, not assumptions.
+- Possible conflict when the user has both the "Jupyter Notebook" tab and
+  IntelliJ's bundled Jupyter plugin tab open for the same file (already
+  annotated discoverability issue) -- Ctrl+S behavior in that scenario is
+  not obvious.
+- **Low value/risk**: since the Save button already covers real usage,
+  this work risks being cosmetic polish -- worth confirming with the user
+  before investing, not assumed as a priority.
 
-**Scope**: il pannello notebook oggi è un `BoxLayout` verticale minimale
-(`CELL_SPACING = 8px` hardcoded, nessuna separazione visiva tra celle
-oltre lo spazio vuoto), nato come placeholder durante PR5. Aree da
-rivedere:
+### (e) Notebook editor UI review
 
-- **Spaziatura/separazione tra celle**: serve un confine visivo chiaro
-  (bordo leggero coerente col tema, non solo spazio vuoto).
-- **Indicatori di esecuzione**: oggi un bordo arancione hardcoded
-  (`BorderFactory.createLineBorder(JBColor.ORANGE, 2)`) + label di testo
-  "running...". Valutare componenti più idiomatici della piattaforma
-  (`AnimatedIcon.Default` per uno spinner, `JBLoadingPanel`) invece di un
-  bordo colorato statico.
-- **Scroll con notebook lunghi**: c'è un `JBScrollPane` esterno attorno
-  all'intero pannello, ma nessuna virtualizzazione -- con notebook lunghi
-  (decine di celle, ognuna con un Editor nativo reale vivo) il costo non è
-  mai stato misurato. Da capire se serve lazy-loading/virtualizzazione
-  degli Editor fuori schermo o se, per l'uso reale (notebook di lavoro,
-  non enormi), non serve.
-- **JBUI/JBColor ovunque**: verificare ogni `Dimension`/`Border`/`Color`
-  nei file coinvolti (`CodeCellView`, `NotebookEditorPanel`,
-  `MarkdownCellView`, `JupyterFileEditor`) e sostituire valori hardcoded
-  con equivalenti `JBUI.scale()`/`JBColor` dove manca.
-- **Posizione dei controlli**: oggi Run/Run All/Interrupt/Save sono tutti
-  in un'unica riga `JPanel`/`FlowLayout` in cima all'editor, con `JButton`
-  testuali (non icone) -- un placeholder. Con l'arrivo di (c) (editing
-  strutturale) si aggiungeranno controlli per aggiungere/eliminare/
-  riordinare celle: decidere ORA dove vanno (toolbar principale? per
-  cella? entrambi?) prima che (c) li aggiunga senza un piano. Valutare
-  una vera `ActionToolbar` di IntelliJ Platform (icone, non `JButton` con
-  testo) al posto dell'attuale.
+Split into (e1) (structural prerequisite) and (e2) (the rest) -- see
+"Proposed order" below for why.
 
-**Criteri di accettazione**:
-- Nessuna regressione funzionale: Run/Run All/Interrupt/Save/link
-  cliccabili/editing continuano a funzionare esattamente come oggi, solo
-  con aspetto rivisto.
-- Ogni colore/dimensione hardcoded rivisto usa JBUI/JBColor, o è
-  esplicitamente giustificato perché non applicabile.
-- Notebook leggibile e usabile sia in tema chiaro sia scuro dell'IDE
-  (verifica manuale in entrambi).
-- Controlli toolbar scopribili senza serve leggere il codice per capire
-  cosa fanno (tooltip se diventano icone-only).
+#### (e1) -- structural part only -- ✅ DONE
 
-**Rischi noti**:
-- Lavoro di design puro, senza criteri "corretto/sbagliato" oggettivi
-  come per la logica -- rischio di iterare a lungo senza una definizione
-  chiara di "fatto". Serve uno screenshot/mockup di riferimento PRIMA di
-  scrivere Swing, non durante.
-- Se non sequenziato bene rispetto a (c), rischio di ridisegnare gli
-  stessi componenti due volte -- vedi ordine proposto sotto: la parte
-  strutturale di questo lavoro (layout dinamico, posizione controlli) è
-  un prerequisito di (c), non il contrario.
-- Se si sceglie una vera `ActionToolbar` IntelliJ, altra API da
-  verificare via bytecode decompilato prima dell'uso, come per tutto il
-  resto di questo modulo.
+See the roadmap table above and `AGENTS.md`'s own entry: `NotebookEditorPanel`
+became reconstructable (`updateCells`), and `notebookToolbar`/`cellToolbar`
+became the defined, named home for controls.
 
-## Ordine proposto per (c), (d), (e)
+#### (e2) -- the rest of (e) -- ✅ DONE
 
-(a) e (b) sono già fatti, non entrano nella sequenza. Ordine raccomandato
-per il resto:
+Commits `ec4a499`, `fbfc7b1`.
 
-**1. (e1) -- solo la parte strutturale di (e), tenuta stretta -- ✅ FATTO**:
-due cose sole, non di più.
-- `NotebookEditorPanel` diventa ricostruibile per singola cella (aggiungi/
-  rimuovi un componente a runtime), non più costruito una volta e fisso.
-  Realizzato con `NotebookEditorPanel.updateCells(Notebook)`: diffa contro
-  `renderedCellIds`, crea/dispone solo i `CodeCellView` (con relativo
-  `Editor` nativo) per celle effettivamente aggiunte/rimosse, riusa i
-  componenti esistenti per le celle invariate (Swing `removeAll`/`add` per
-  il riordino, che non tocca `Editor`/`Document`). No-op se la lista di
-  `CellId` non cambia, per non pagare un pass ad ogni emissione dello
-  StateFlow. `JupyterFileEditor.observeController` la chiama ad ogni
-  emissione di `NotebookUiState` -- ancora nessuna UI che *provoca* un
-  cambiamento della lista celle (quello è (c)), ma il pannello ora reagisce
-  correttamente se succede.
-- Un posto DEFINITO per i controlli (toolbar principale vs per-cella) --
-  "definito" vuol dire: la decisione è presa e basta, non un'esplorazione
-  di alternative. Se emergono dubbi su look&feel, icone, tooltip, quello è
-  (e2), non (e1). Realizzato: `JupyterFileEditor.notebookToolbar` (Run
-  All/Save/Interrupt oggi, "aggiungi cella" di (c) domani) e
-  `CodeCellView.cellToolbar` (Run oggi, elimina/sposta di (c) domani) --
-  entrambi già esistevano come JPanel anonimi, ora sono campi nominati con
-  commento esplicito sul loro ruolo futuro, nessun cambiamento di layout o
-  aspetto.
+**Scope delivered**:
+- **Platform tokens instead of invented values**: colors via
+  `JBColor`/`JBUI.CurrentTheme` (`Editor.BORDER_COLOR`,
+  `Component.FOCUSED_BORDER_COLOR`, `RunWidget.RUNNING_ICON_COLOR`, all
+  verified against this pinned build's decompiled bytecode before use),
+  borders via `JBUI.Borders`/`JBUI.scale`, fonts via `UIUtil`. The code
+  font stays the native Editor's own (user-configured), unchanged --
+  nothing to do there.
+- **Cell visual structure**: each cell lives in a "frame"
+  (`NotebookEditorPanel`-owned) with a border reflecting
+  default/selected/running state (running takes visual priority over
+  selected). Jupyter-style `[n]`/`[ ]`/`[*]` execution label next to each
+  CodeCell -- static except the live "running" flag already tracked;
+  applying a fresh `execution_count` after a Run is PR 8's streaming
+  reducer, explicitly not built here.
+- **Scroll (the trickiest part)**: the native Editor's own nested
+  scrollbar disabled (`EditorEx.setVerticalScrollbarVisible`/
+  `setHorizontalScrollbarVisible`), soft wrap turned on so a long line
+  never needs horizontal scroll, and the component hosting the Editor
+  reports the Editor's real wrap-aware visual content height as its
+  preferred size (`Editor.offsetToVisualPosition`, not
+  `Document.lineCount`, which is wrap-unaware). A single scrollbar for the
+  whole notebook. Verified manually with a 34-cell notebook including a
+  40-line cell; height updates live while typing. Performance with 30+
+  live native Editors was not found to be a problem in that manual check,
+  but wasn't specifically stress-measured either -- scroll virtualization
+  stays an open, unassigned item in the debt registry above if it turns
+  out to matter for real, much larger notebooks.
+- **Selection wired** (debt (c) left annotated): clicking a cell, or
+  Tab-focusing into its editor, dispatches `NotebookIntent.SelectCell`.
+  `+ Code Cell`/`+ Markdown Cell` now insert after the selected cell
+  instead of always at the tail, falling back to the tail when nothing is
+  selected.
+- **Control discoverability**: per-cell Run/Delete/Up/Down hidden by
+  default, shown on hover or when the cell is selected (`HoverReveal`, new
+  class, 150ms debounce so moving the mouse between a cell's own
+  toolbar/editor/output sub-components doesn't flicker controls off and
+  back on). Keyboard reachability: Tab-focusing into a cell's editor
+  selects it, which pins its controls visible, and the next Tab reaches
+  them -- verified manually, not just reasoned about.
 
-**Criterio di accettazione verificato**: test di ciclo (30 iterazioni
-insert/remove via `updateCells`, non singola operazione) in
-`NotebookEditorPanelLifecycleTest` -- `EditorFactory.getInstance().allEditors`
-torna al conteggio di partenza dopo ogni ciclo, e la dimensione dell'albero
-Disposer (letta via reflection su `Disposer.getTree()`, non c'è API pubblica
-per questo conteggio) non cresce.
+**Acceptance criteria (verified)**: no functional regression (Run/Run
+All/Interrupt/Save/clickable links/editing/(c)'s structural editing all
+still work); every reviewed color/dimension uses JBUI/JBColor or is
+explicitly justified where not applicable; readable and usable in both the
+IDE's light and dark themes (checked manually in both); toolbar controls
+discoverable without reading code (hover/selection reveal, not
+icon-only-with-no-label). All existing automated tests continued to pass
+unchanged -- this was a visual/structural pass with no intended behavior
+change.
 
-Esplicitamente FUORI da (e1): colori, indicatori di esecuzione, JBUI/
-JBColor, spaziatura, `ActionToolbar` vs `JButton` -- tutto quello che è
-"come deve apparire" invece di "dove va e come si ricostruisce" resta in
-(e2). Il rischio concreto qui è che "decidere dove vanno i controlli"
-scivoli in un giro di design aperto (icone? testo? quale toolbar?) --
-(e1) deve chiudersi con una struttura funzionante e basta, non con
-un'estetica rifinita.
+**Risks encountered**: none blocking. The scroll fix (this section's own
+flagged high-risk item) needed the Editor's visual-line-aware
+`offsetToVisualPosition` rather than the wrap-unaware `Document.lineCount`
+to get height right under soft wrap -- caught during implementation, not
+after.
 
-**2. (c)**: editing strutturale delle celle, costruito su un pannello già
-pensato per essere dinamico (da 1) e con i controlli già posizionati (da
-1) invece di inventare entrambi al volo mentre si implementa l'editing.
+## Proposed order for (c), (d), (e) -- historical, all but (d) now done
 
-**3. (e2) -- il resto di (e)**: rifinitura estetica (JBUI/JBColor,
-indicatori di esecuzione, spaziatura, eventuale virtualizzazione dello
-scroll). Nessuna dipendenza da (c) o (e1) al di là di quanto già fatto in
-1 -- può slittare, essere fatta in parallelo, o rimandata senza bloccare
-nient'altro.
+(a) and (b) were already done, not part of the sequence. This section is
+kept for the reasoning behind the order actually followed; (c), (e1), (e2)
+are done -- see their entries above. Only (d) remains open.
 
-**4. (d)**: in qualsiasi momento, indipendente da tutto il resto, o
-esplicitamente posposto a data da destinarsi. Valore/rischio più basso di
-(c) ed (e) rispetto all'uso reale accertato -- il bottone Save esplicito
-già copre il caso d'uso reale (utente singolo, workflow step-by-step, non
-editing di codice tradizionale "Ctrl+S ogni 10 secondi"). Non merita di
-bloccare o essere sequenziato rispetto a niente.
+**1. (e1) -- only the structural part of (e), kept tight**: exactly two
+things, no more.
+- `NotebookEditorPanel` becomes reconstructable per-cell (add/remove a
+  component at runtime), no longer built once and fixed.
+- A DEFINED place for controls (main toolbar vs per-cell) -- "defined"
+  means: the decision is made, full stop, not an exploration of
+  alternatives. Any doubts about look&feel, icons, tooltips belong to
+  (e2), not (e1).
 
-**Perché non l'ordine (a)-(e) come elencato**: la domanda esplicita
-dell'utente -- "la revisione UI ha senso prima o dopo l'editing
-strutturale?" -- ha una risposta netta solo se si scorpora (e) in due
-parti. Fare (e) intera prima di (c) rischierebbe di progettare
-rifiniture estetiche (indicatori, colori) che poi (c) potrebbe voler
-modificare comunque aggiungendo nuovi controlli; fare (c) prima di (e)
-del tutto rischia di costruire l'editing strutturale su un layout
-statico che va poi rifatto. Separare "struttura" (prerequisito reale di
-c) da "estetica" (indipendente) risolve entrambi i rischi senza bloccare
-inutilmente il lavoro a più alto valore per l'uso reale (c).
+Explicitly OUT of (e1): colors, execution indicators, JBUI/JBColor,
+spacing, `ActionToolbar` vs `JButton` -- anything that's "how it should
+look" instead of "where it lives and how it rebuilds" stays in (e2). The
+concrete risk here was "deciding where controls go" sliding into an open
+design exploration (icons? text? which toolbar?) -- (e1) needed to close
+with a working structure and nothing more, not polished aesthetics.
+
+**2. (c)**: structural cell editing, built on a panel already designed to
+be dynamic (from 1) and with controls already placed (from 1) instead of
+inventing both on the fly while implementing editing.
+
+**3. (e2) -- the rest of (e)**: aesthetic polish (JBUI/JBColor, execution
+indicators, spacing, possible scroll virtualization). No dependency on (c)
+or (e1) beyond what was already done in 1 -- could have slipped, been done
+in parallel, or postponed without blocking anything else.
+
+**4. (d)**: at any point, independent of everything else, or explicitly
+postponed indefinitely. Lower value/risk than (c) and (e) relative to
+confirmed real usage -- the explicit Save button already covers real usage
+(single user, step-by-step workflow, not traditional "Ctrl+S every 10
+seconds" code editing). Doesn't deserve to block or be sequenced against
+anything.
+
+**Why not the (a)-(e) order as listed**: the user's explicit question --
+"does the UI review make sense before or after structural editing?" --
+only has a clean answer once (e) is split in two. Doing all of (e) before
+(c) would have risked designing aesthetic polish (indicators, colors) that
+(c) might then want to change anyway by adding new controls; doing (c)
+before any of (e) risked building structural editing on a static layout
+that would then need to be redone. Separating "structure" (a real
+prerequisite of (c)) from "aesthetics" (independent) resolved both risks
+without needlessly blocking the highest-value work for real usage (c).

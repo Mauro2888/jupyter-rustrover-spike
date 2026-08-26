@@ -1,28 +1,28 @@
-# Jupyter Spike — kernel esecuzione in IDE JetBrains
+# Jupyter Spike — kernel execution inside JetBrains IDEs
 
-Spike per validare la parte più rischiosa del porting: **parlare direttamente
-con un kernel Jupyter da Kotlin, via ZMQ, senza server Jupyter**.
+Spike to validate the riskiest part of the port: **talking directly to a
+Jupyter kernel from Kotlin, over ZMQ, without a Jupyter server**.
 
-Non è il plugin. È la prova che il transport funziona.
+This isn't the plugin. It's the proof that the transport works.
 
-## Cosa fa
+## What it does
 
-Una ToolWindow con input Python e output streaming. Al primo Run:
+A ToolWindow with Python input and streaming output. On the first Run:
 
-1. trova un interprete Python (`.venv` → `venv` → `env` → `PATH`)
-2. verifica che `ipykernel` sia installato
-3. alloca 5 porte e scrive un connection file
-4. lancia `python -m ipykernel_launcher -f <file>`
-5. si collega ai canali shell / iopub / control
-6. invia `execute_request` e trasforma iopub in `Flow<ExecutionEvent>`
+1. finds a Python interpreter (`.venv` → `venv` → `env` → `PATH`)
+2. checks that `ipykernel` is installed
+3. allocates 5 ports and writes a connection file
+4. launches `python -m ipykernel_launcher -f <file>`
+5. connects to the shell / iopub / control channels
+6. sends `execute_request` and turns iopub into a `Flow<ExecutionEvent>`
 
-Niente `jupyter lab`, niente token, niente `localhost:8888`.
+No `jupyter lab`, no token, no `localhost:8888`.
 
-## Requisiti
+## Requirements
 
 - JDK 21
-- Gradle 9.0+ (usa il wrapper una volta generato)
-- Un Python con `ipykernel`:
+- Gradle 9.0+ (use the wrapper once generated)
+- A Python with `ipykernel`:
 
 ```bash
 python3 -m pip install ipykernel
@@ -35,21 +35,21 @@ gradle wrapper --gradle-version 9.0
 ./gradlew runIde
 ```
 
-Nella sandbox: **View → Tool Windows → Jupyter Spike**.
+In the sandbox: **View → Tool Windows → Jupyter Spike**.
 
-## Verifica su RustRover
+## Verifying on RustRover
 
-Il `plugin.xml` dipende solo da `com.intellij.modules.platform`, quindi
-l'artefatto è installabile ovunque. Per confermarlo:
+`plugin.xml` only depends on `com.intellij.modules.platform`, so the
+artifact is installable anywhere. To confirm:
 
 ```bash
 ./gradlew buildPlugin
 ```
 
-poi in RustRover: *Settings → Plugins → ⚙ → Install Plugin from Disk* e
-seleziona `build/distributions/jupyter-rustrover-spike-0.1.0.zip`.
+then in RustRover: *Settings → Plugins → ⚙ → Install Plugin from Disk* and
+pick `build/distributions/jupyter-rustrover-spike-0.1.0.zip`.
 
-Per eseguire la sandbox direttamente su RustRover, cambia in
+To run the sandbox directly against RustRover, change in
 `gradle.properties`:
 
 ```properties
@@ -57,136 +57,153 @@ platformType = RR
 platformVersion = 2025.1.3
 ```
 
-## Cosa fa ora (oltre alla ToolWindow)
+## What it does now (beyond the ToolWindow)
 
-Aprendo un `.ipynb` (tab in basso **"Jupyter Notebook"** -- IntelliJ 2025.1
-bundla anche un suo plugin Jupyter che accetta `.ipynb`, quindi vedrai due
-tab, vedi "Punti fragili noti"):
+Opening an `.ipynb` (bottom tab **"Jupyter Notebook"** -- IntelliJ 2025.1
+also bundles its own Jupyter plugin that accepts `.ipynb`, so you'll see
+two tabs, see "Known fragile points"):
 
-- editor nativo IntelliJ per ogni cella di codice (non testo semplice)
-- bottone **Run** per cella, **Run All** ed **Interrupt** a livello di
-  notebook
-- kernel avviato lazy al primo Run/Run All/Interrupt, mai all'apertura del
-  file
-- indicatore minimale di "sta eseguendo" per cella
-- un'area di output MINIMALE ed ESPLICITAMENTE TEMPORANEA sotto ogni cella
-  (testo grezzo, sostituita dal renderer JCEF in PR 7, non
-  incrementalmente) -- l'unica formattazione applicata è il riconoscimento
-  di URL `http`/`https`, resi cliccabili; vedi "Link nell'output" sotto
-- **Run All**: esegue tutte le CodeCell del notebook in ordine, una alla
-  volta, fermandosi alla prima che produce un errore (`stop_on_error`,
-  comportamento di default di Jupyter, non una scelta arbitraria di questo
-  spike). Interrupt durante Run All ferma l'intera sequenza, non solo la
-  cella in corso.
-- **editing del source delle CodeCell**, collegato al notebook in memoria
-  (debounce di 400ms, non un dispatch per ogni carattere)
-- **Save Notebook** (bottone esplicito) persiste su disco; il notebook
-  risulta "modificato" per l'IDE finché non si salva. Ctrl+S/Cmd+S nativo
-  NON arriva al salvataggio (vedi "Salvataggio" sotto) -- uno shortcut
-  locale allo stesso tasto della keymap è un tentativo best-effort, il
-  bottone è l'unico meccanismo garantito
-- se il `.ipynb` cambia fuori dall'IDE, viene ricaricato automaticamente
-  quando non ci sono modifiche locali in sospeso; se ce ne sono, non viene
-  sovrascritto -- compare un avviso invece
+- a native IntelliJ editor for every code cell (not plain text), auto-sized
+  to its content -- one scrollbar for the whole notebook, not one per cell
+- **Run** per cell, **Run All** and **Interrupt** at the notebook level
+- **structural editing**: `+ Code Cell`/`+ Markdown Cell` (insert after the
+  selected cell, or at the tail if nothing is selected), Delete/Up/Down per
+  cell -- structural changes are pure in-memory mutations, same "no
+  repository, dirty flag" pattern as source editing; deleting or moving a
+  cell that's currently executing is an explicit no-op, not silently
+  applied
+- **cell selection**: clicking a cell, or Tab-focusing into its editor,
+  selects it -- shown with a highlighted border, and drives where a new
+  cell gets inserted
+- kernel started lazily on the first Run/Run All/Interrupt, never on file
+  open
+- a clear per-cell execution indicator (border + `[n]`/`[ ]`/`[*]` label,
+  Jupyter-style) -- `[*]` while running, `[n]`/`[ ]` otherwise (applying a
+  fresh `execution_count` after a Run is PR 8's streaming-reducer work, not
+  done here)
+- per-cell Run/Delete/Up/Down controls are hidden by default and appear on
+  hover or when the cell is selected (also reachable by keyboard: Tab into
+  a cell's editor selects it and reveals its controls)
+- a MINIMAL and EXPLICITLY TEMPORARY output area under each cell (raw
+  text, replaced by the JCEF renderer in PR 7, not incrementally) -- the
+  only formatting applied is recognizing `http`/`https` URLs and making
+  them clickable; see "Links in output" below
+- **Run All**: runs every CodeCell in the notebook in order, one at a time,
+  stopping at the first one that produces an error (`stop_on_error`,
+  Jupyter's own default behavior, not an arbitrary choice made here).
+  Interrupt during Run All stops the whole sequence, not just the cell in
+  flight
+- **editing a CodeCell's source**, wired to the in-memory notebook (400ms
+  debounce, not a dispatch per keystroke)
+- **Save Notebook** (explicit button) persists to disk; the notebook shows
+  as "modified" to the IDE until saved. Native Ctrl+S/Cmd+S does NOT reach
+  saving (see "Saving" below) -- a local shortcut on the same key from the
+  keymap is a best-effort attempt, the button is the only guaranteed
+  mechanism
+- if the `.ipynb` changes outside the IDE, it reloads automatically when
+  there's no pending local edit; if there is one, it's never overwritten --
+  a warning appears instead
+- adapts to the IDE's light/dark theme via platform color/border/font
+  tokens, not hardcoded values
 
-### Link nell'output
+### Links in output
 
-Gli output di questi notebook (dataset reali, log, risposte di API esterne)
-sono spesso testo con URL, non grafici o HTML ricco -- da qui la scelta di
-rendere cliccabili gli URL nell'area di output invece di anticipare JCEF
-(rimandato, PR 7, vedi sotto). Solo `http`/`https` diventano link cliccabili;
-qualunque altro schema (`javascript:`, `file:`, `data:`, ecc.) resta testo
-semplice, sia in fase di rendering sia -- come controllo indipendente,
-seconda barriera -- al momento del click, perché l'output arriva da un
-kernel/API esterno che questo plugin non controlla.
+Output from these notebooks (real datasets, logs, external API responses)
+is often text with URLs in it, not charts or rich HTML -- hence making
+URLs in the output area clickable instead of pulling JCEF forward
+(deferred, PR 7, see below). Only `http`/`https` become clickable links;
+any other scheme (`javascript:`, `file:`, `data:`, etc.) stays plain text,
+both at render time and -- as an independent, second control -- at click
+time, because the output comes from an external kernel/API this plugin
+doesn't control.
 
-### Salvataggio
+### Saving
 
-Il Ctrl+S/Cmd+S di default dell'IDE non arriva al salvataggio del
-notebook: l'azione a cui questa piattaforma pinnata lega davvero quella
-scorciatoia (`SaveAll`, verificato decompilando il bytecode e la keymap
-di default, non `SaveDocument` come si potrebbe assumere) chiama
-`FileDocumentManager.saveAllDocuments()`, che salva solo `Document`
-registrati su un `VirtualFile` -- quelli delle CodeCell non lo sono mai,
-di proposito (il source vive nel modello di dominio, non su disco, finché
-non si salva esplicitamente). Il bottone **Save Notebook** è quindi
-l'unico meccanismo di salvataggio garantito; uno shortcut locale legato
-dinamicamente allo stesso tasto della keymap attiva è un secondo
-tentativo, best-effort, non una garanzia.
+The IDE's default Ctrl+S/Cmd+S doesn't reach notebook saving: the action
+this pinned platform's default keymap actually binds that shortcut to
+(`SaveAll`, verified by decompiling the bytecode and the default keymap,
+not `SaveDocument` as one might assume) calls
+`FileDocumentManager.saveAllDocuments()`, which only saves `Document`s
+registered against a `VirtualFile` -- CodeCells' never are, on purpose
+(the source lives in the domain model, not on disk, until an explicit
+save). The **Save Notebook** button is therefore the only guaranteed
+saving mechanism; a local shortcut dynamically bound to the same key from
+the active keymap is a second, best-effort attempt, not a guarantee.
 
-## Cosa NON fa (di proposito)
+## What it does NOT do (on purpose)
 
-- editing strutturale delle celle (aggiungere/eliminare/riordinare) --
-  serve prima una UI per farlo
-- editing di celle markdown/raw (solo le CodeCell sono editabili)
-- ricaricare un notebook modificato esternamente in modo strutturale
-  (celle aggiunte/rimosse/riordinate fuori dall'IDE) -- mostra un avviso
-  invece, `NotebookEditorPanel` costruisce le cell view una volta sola e
-  non c'è dove mettere una cella nuova
-- rendering JCEF (le immagini sono solo contate, non mostrate) -- rimandato
-  di proposito anche oltre queste funzionalità: gli output di questi
-  notebook sono testo con URL, non grafici o HTML ricco, quindi il link
-  cliccabile copre il caso d'uso reale senza bisogno di aprire la prima
-  superficie di contenuto non fidato (HTML/JS) del piano
-- output applicato alla `Cell` nel dominio (lo stream esiste, ma non tocca
-  ancora il modello -- è un reducer vero, PR 8)
+- editing markdown/raw cell content (only a CodeCell's source is editable;
+  markdown/raw cells can be inserted/deleted/moved, just not edited in
+  place)
+- reloading a notebook that changed externally in a structural way (cells
+  added/removed/reordered outside the IDE) -- shows a warning instead;
+  there is no `NotebookIntent` yet for reloading a structurally different
+  notebook from disk, only for the same-cell-list case
+- JCEF rendering (images are only counted, not shown) -- deliberately
+  deferred past these features too: these notebooks' output is text with
+  URLs, not charts or rich HTML, so the clickable link covers the real use
+  case without needing to open the plan's first surface of untrusted
+  content (HTML/JS)
+- output applied to the domain `Cell` (the stream exists, but doesn't touch
+  the model yet -- that's a real reducer, PR 8)
 
-Tutto questo è PR 7–8 del piano.
+All of this is PR 7–8 of the plan.
 
-## Moduli
+## Modules
 
-Il piano di porting (`jupyter-jetbrains-porting-plan.md`) si sta costruendo
-sopra questo spike, un modulo Gradle alla volta:
+The porting plan (`jupyter-jetbrains-porting-plan.md`) is being built on
+top of this spike, one Gradle module at a time:
 
-| Modulo | PR | Contenuto |
+| Module | PR | Contents |
 |---|---|---|
-| `jupyter-domain` | PR 1 | Modello di dominio puro (`Notebook`, `Cell`, `CellOutput`), DTO nbformat, `NotebookRepository` (porta) |
-| `jupyter-application` | PR 2, PR 6 | `KernelGateway` (porta), use case, `ExecutionEvent`, `NotebookController` MVI (`state`/`events`) |
-| `jupyter-infrastructure` | PR 3 | `JupyterKernelGateway` (ZMQ reale), `ConnectionInfo`, `MessageCodec`, `PythonInterpreterResolver` |
-| `jupyter-platform` | PR 4, PR 5 | `IntellijNotebookRepository`, `JupyterFileEditorProvider`, `NotebookEditorPanel`/`CodeCellView` (editor nativi) |
-| (root, modulo plugin) | — | `JupyterToolWindowFactory`, wiring PR3+5+6 in `JupyterFileEditor`, `plugin.xml` -- root e `jupyter-platform` sono gli unici moduli con dipendenza IntelliJ Platform |
+| `jupyter-domain` | PR 1 | Pure domain model (`Notebook`, `Cell`, `CellOutput`), nbformat DTOs, `NotebookRepository` (port) |
+| `jupyter-application` | PR 2, PR 6 | `KernelGateway` (port), use cases, `ExecutionEvent`, `NotebookController` MVI (`state`/`events`) |
+| `jupyter-infrastructure` | PR 3 | `JupyterKernelGateway` (real ZMQ), `ConnectionInfo`, `MessageCodec`, `PythonInterpreterResolver` |
+| `jupyter-platform` | PR 4, PR 5 | `IntellijNotebookRepository`, `JupyterFileEditorProvider`, `NotebookEditorPanel`/`CodeCellView` (native editors) |
+| (root, plugin module) | — | `JupyterToolWindowFactory`, PR3+5+6 wiring in `JupyterFileEditor`, `plugin.xml` -- root and `jupyter-platform` are the only modules with an IntelliJ Platform dependency |
 
-`jupyter-domain`/`jupyter-application`/`jupyter-infrastructure` non dipendono
-mai da IntelliJ Platform o Swing (verificato da un `ArchitectureTest`
-grep-based in ciascuno) e buildano/testano standalone.
+`jupyter-domain`/`jupyter-application`/`jupyter-infrastructure` never
+depend on IntelliJ Platform or Swing (verified by a grep-based
+`ArchitectureTest` in each) and build/test standalone.
 
-## Punti fragili noti
+## Known fragile points
 
-- **Race sulle porte**: le porte sono chiuse prima che il kernel le apra.
-  Standard (lo fa anche `jupyter_client`) ma occasionalmente flaky. Non
-  ancora risolto.
-- **SUB late joiner -- RISOLTO (PR 3)**: c'era uno `Thread.sleep(300)` dopo
-  il connect di iopub. Sostituito con un handshake reale in
-  `JupyterKernelGateway.awaitKernelInfoReply()`: invia `kernel_info_request`
-  sul canale shell e attende sia la reply su shell sia il corrispondente
-  `status: idle` su iopub. Il solo shell non basta (prova solo che il
-  processo è vivo, non che la sottoscrizione SUB sia propagata) -- misurato:
-  si bloccava comunque circa 1 volta su 3. La conferma via iopub può a sua
-  volta perdersi per lo stesso late-joiner, quindi l'handshake ri-manda
-  `kernel_info_request` ogni 250ms finché non osserva un bracket busy/idle
-  per il tentativo corrente. Verificato su 15 run consecutive della suite di
-  integrazione: 0 fallimenti (era 7/20 senza attesa, 2/20 con lo sleep fisso).
-- **`kotlinx-serialization-json`**: dichiarato come `implementation` in
-  `jupyter-infrastructure`. Se in runtime arriva un `NoSuchMethodError`,
-  passalo a `compileOnly` — la piattaforma ne bundla già una versione.
-- **`kotlinx-coroutines` non va mai dichiarato nel modulo plugin**: lo
-  fornisce la piattaforma. `jupyter-application`/`jupyter-infrastructure` lo
-  dichiarano per davvero (devono buildare standalone); il modulo plugin
-  esclude quella dipendenza transitiva nel proprio `build.gradle.kts` per
-  evitare due copie a runtime.
-- **Versione piattaforma**: `2025.1.3` è un segnaposto. Verificala prima del
-  primo build.
-- **Plugin Jupyter bundled in IntelliJ 2025.1**: id `intellij.jupyter`,
-  registra `JupyterDSFileEditorProvider` per `.ipynb` (JCEF, read-only senza
-  abbonamento). Scoperto durante una verifica manuale in sandbox, non dai
-  test automatici -- accettano lo stesso file entrambi, ed entrambi usano
-  `FileEditorPolicy.HIDE_DEFAULT_EDITOR` (non `HIDE_OTHER_EDITORS`), quindi
-  coesistono come tab separate in basso. Aprendo un `.ipynb` per la prima
-  volta si vede di default la tab del plugin bundled, non la nostra ("Jupyter
-  Notebook") -- serve cliccare la tab giusta. Non risolto, solo annotato: se
-  diventa un problema reale, un `<fileEditorProvider order="first">` (o
-  verificare se il bundled supporta un modo di disabilitarlo in sandbox) è la
-  prossima cosa da provare.
+- **Port race**: ports are closed before the kernel reopens them.
+  Standard practice (`jupyter_client` does the same) but occasionally
+  flaky. Not fixed yet.
+- **SUB late joiner -- FIXED (PR 3)**: there used to be a `Thread.sleep(300)`
+  after iopub's connect. Replaced with a real handshake in
+  `JupyterKernelGateway.awaitKernelInfoReply()`: sends `kernel_info_request`
+  on the shell channel and waits for both the shell reply and the matching
+  `status: idle` on iopub. Shell alone isn't enough (it only proves the
+  process is alive, not that the SUB subscription has propagated) --
+  measured: it still hung about 1 in 3 times. The iopub confirmation can
+  itself be lost to the same late-joiner effect, so the handshake resends
+  `kernel_info_request` every 250ms until it observes a busy/idle bracket
+  for the current attempt. Verified over 15 consecutive runs of the
+  integration suite: 0 failures (was 7/20 with no wait, 2/20 with the fixed
+  sleep).
+- **`kotlinx-serialization-json`**: declared as `implementation` in
+  `jupyter-infrastructure`. If a `NoSuchMethodError` shows up at runtime,
+  switch it to `compileOnly` — the platform already bundles a version.
+- **`kotlinx-coroutines` must never be declared in the plugin module**: the
+  platform provides it. `jupyter-application`/`jupyter-infrastructure`
+  declare it for real (they need to build standalone); the plugin module
+  excludes that transitive dependency in its own `build.gradle.kts` to
+  avoid two copies at runtime.
+- **Platform version**: `2025.1.3` is a placeholder. Verify it before the
+  first build.
+- **Bundled Jupyter plugin in IntelliJ 2025.1**: id `intellij.jupyter`,
+  registers `JupyterDSFileEditorProvider` for `.ipynb` (JCEF, read-only
+  without a subscription). Discovered during manual sandbox verification,
+  not by automated tests -- both accept the same file, and both use
+  `FileEditorPolicy.HIDE_DEFAULT_EDITOR` (not `HIDE_OTHER_EDITORS`), so
+  they coexist as separate tabs at the bottom. Opening an `.ipynb` for the
+  first time shows the bundled plugin's tab by default, not ours ("Jupyter
+  Notebook") -- you need to click the right tab. Not fixed, only annotated:
+  if it becomes a real problem, a `<fileEditorProvider order="first">` (or
+  checking whether the bundled one can be disabled in the sandbox) is the
+  next thing to try.
 
 ## Git
 
@@ -194,6 +211,6 @@ grep-based in ciascuno) e buildano/testano standalone.
 git init
 git add .
 git commit -m "spike: Jupyter kernel transport over ZMQ"
-git remote add origin git@github.com:<tuo-utente>/<repo>.git
+git remote add origin git@github.com:<your-user>/<repo>.git
 git push -u origin main
 ```

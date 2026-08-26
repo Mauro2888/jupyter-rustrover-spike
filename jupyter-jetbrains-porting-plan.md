@@ -1,46 +1,9 @@
-
-/
-Yupiter
-
-Beta
-Yupiter
-
-
-
-
-
-
-
-Recents
-Revisione architettura port progetto
-just now
-Instructions
-Add instructions to tailor Claude’s responses
-
-Context
-1% of project capacity used
-
-jupyter-jetbrains-porting-plan.md
-1,254 lines
-
-md
-
-
-
-Scheduled
-Set up recurring tasks for this project.
-
-Notifications are turned off for Claude. Enable them in System Settings to get alerts when Claude finishes a task.
-jupyter-jetbrains-porting-plan.md
-
-
-> **Stato e priorità reali**: questo documento resta valido come target
-> architetturale (moduli, dependency rules, decisioni chiave), ma la sua
-> sezione 4 (PR Roadmap) riflette un caso d'uso generico ipotizzato prima
-> di conoscere l'uso reale del plugin. Per cosa è stato fatto davvero, le
-> deviazioni deliberate da questo piano, il debito tecnico tracciato, e la
-> roadmap rivista secondo l'uso reale, vedi
-> `jupyter-jetbrains-piano-stato-e-roadmap.md`.
+> **Real status and priorities**: this document remains valid as the
+> architectural target (modules, dependency rules, key decisions), but its
+> section 4 (PR Roadmap) reflects a generic use case assumed before the
+> plugin's actual usage was known. For what was actually done, deliberate
+> deviations from this plan, tracked technical debt, and the roadmap revised
+> for real usage, see `jupyter-jetbrains-piano-stato-e-roadmap.md`.
 
 Native JetBrains Jupyter Plugin — Architectural Porting Plan
 1. Objective
