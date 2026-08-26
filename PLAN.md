@@ -188,8 +188,141 @@ points", here in one place.
   switch it to `compileOnly` (the platform already bundles a version).
 - `kotlinx-coroutines` must never be declared in the plugin module (the
   platform provides it).
-- Platform version `2025.1.3` in `gradle.properties` is a placeholder,
-  verify it before every build.
+- Platform version in `gradle.properties` -- verify it before every build,
+  same discipline that caught this document being stale after the 2026.2
+  bump below.
+
+## Platform compatibility: (g) the 2026.2/build 262 bump
+
+**Trigger**: the plugin declared `pluginUntilBuild = 252.*` (compiled/tested
+against `ideaIC-2025.1.3`, build 251.x) and refused to install on RustRover
+2026.2 (build 262) -- the user's actual, single real target (see "Confirmed
+real usage" above). Fixing this meant recompiling against the real platform
+build, not widening the declared range blind.
+
+**Platform choice -- RR over IC**: switched `platformType` from `IC` to
+`RR` (RustRover). The original comment argued for compiling against IC
+because "the resulting plugin depends only on `com.intellij.modules.
+platform`, so it also installs into RustRover" -- true for the plugin
+descriptor, but compiling against IC can silently pass a class IC bundles
+that RustRover's own, leaner distribution doesn't, undetectable by
+`verifyPlugin`'s binary-compatibility scan alone at compile time (only at
+verify time, after the fact). RustRover is the plugin's only real target
+(confirmed real usage: "target: RustRover, where JetBrains' Python plugin
+isn't available") -- compiling directly against it is the more honest
+verification. Trade-off found the hard way, not theoretical: RustRover's
+own distribution has no `lib/testFramework.jar` at all (confirmed by
+scanning its jars and diffing against `ideaIC-2025.1.3`, which has it) --
+every `@TestApplication`/`TestFixture`-based test in `jupyter-platform`
+needs `com.intellij.project.TestProjectManager` from that jar at runtime
+and can't get it. See the debt entry below -- accepted, not silently
+absorbed.
+
+**Versions, verified against JetBrains' own release data
+(`data.services.jetbrains.com/products`), not guessed**:
+- `platformVersion = 2026.2.1` -- the latest actual stable RustRover
+  release (build `262.9437.161`, 2026-08-06), not the bare "2026.2" the
+  bug report named.
+- `pluginSinceBuild`/`pluginUntilBuild` tightened to `262`/`262.*` --
+  narrowed, not widened, from `251`/`252.*`: this jump changed real
+  platform APIs (Kotlin metadata version among them, see below), so
+  claiming 251-262 compatibility without testing the builds in between
+  would be exactly the "unverified range" this whole fix exists to avoid.
+  IntelliJ IDEA Community itself has no `262.x` release yet as of this
+  writing (latest stable is `252.28539.97`, 2025.2.6.3) -- RustRover's own
+  release cadence is ahead of IC's here, one more reason IC couldn't have
+  stood in for real verification this time.
+
+**What actually broke, in the order found (each verified against the new
+build's real bytecode/metadata, not assumed)**:
+1. **Kotlin compiler version**: RustRover 2026.2.1's own platform jars
+   (`util-8.jar` etc., found in `app-client.jar` -- see below) are compiled
+   with Kotlin metadata version 2.4.0; the project's 2.1.20 compiler can
+   only read up to 2.2.0. Bumped `kotlin("jvm")` (and `kotlin("plugin.
+   serialization")`, which must match) to `2.4.0` in every module -- dated
+   against JetBrains' own Kotlin blog (2.4.0 released 2026-06).
+2. **`com.intellij.icons.AllIcons` moved jars**: for RustRover 2026.2.1 it
+   lives in `lib/intellij.platform.util.ui.jar` (confirmed by scanning
+   every jar in the distribution for the class directly, not assumed from
+   where it was for 2025.1.3) -- re-verified rather than assuming the old
+   location, same discipline as (e2)/(f)'s original icon work. This
+   didn't actually require a code change: `import com.intellij.icons.
+   AllIcons` resolves by fully-qualified name regardless of which jar
+   backs it at runtime, so compilation succeeded unchanged -- only the
+   verification (decompile, confirm the constants still exist under the
+   same names) needed redoing, and every `AllIcons.*` constant (f) uses
+   (`Actions.Execute/Suspend/MoveUp/MoveDown/RunAll/MenuSaveall`,
+   `General.Remove`) is confirmed present and unchanged by name.
+3. **`kotlin.stdlib.default.dependency = false`** (`gradle.properties`, set
+   for root/`jupyter-platform` so they don't bundle a second stdlib
+   alongside the IDE's own) applies repo-wide, so `jupyter-domain`/
+   `jupyter-application`/`jupyter-infrastructure` (standalone, no IntelliJ
+   Platform) had no explicit stdlib at all -- their only stdlib came
+   transitively via `kotlinx-coroutines-core:1.9.0`, a much older one
+   missing `kotlin.coroutines.jvm.internal.SpillingKt`, a runtime helper
+   the 2.4.0 compiler's suspend-function bytecode calls into.
+   `NoClassDefFoundError` at every suspend call in those three modules'
+   test suites. Fixed by adding `implementation(kotlin("stdlib"))`
+   explicitly to each of the three.
+4. **JUnit Jupiter API version**: RustRover 2026.2.1's bundled
+   `com.intellij.testFramework.junit5.fixture.TestFixtureExtension` calls
+   `ExtensionContext.getEnclosingTestClasses()`, absent from the
+   `junit-bom:5.10.3` this project pinned. Bumped to `5.14.4` (latest JUnit
+   5.x per JUnit's own release notes -- JUnit 6 exists but is a bigger jump
+   than this fix needs) in all four modules.
+5. **`writeAction`** (`IntellijNotebookRepository`, flagged as a suspect
+   going in -- `edtWriteAction` isn't actually used anywhere in this
+   codebase, only `writeAction`): compiled clean against the new build, no
+   signature change found. Runtime behavior not re-verified this round --
+   `IntellijNotebookRepositoryTest` is one of the five test classes in the
+   new debt below, currently unable to run against RustRover at all.
+6. **Gradle daemon-local staleness, not a real incompatibility**: partway
+   through, `:test`'s dependency resolution threw `IllegalArgumentException:
+   Cannot resolve 'product-info.json'` against a transformed-RustRover
+   directory that kept coming back empty no matter how many times its
+   Gradle cache entry was deleted -- traced to
+   `IdeLayoutIndexService` (intellij-platform-gradle-plugin), an
+   in-daemon-memory cache that `./gradlew --stop` cleared outright. Not a
+   platform or code issue -- noted here only so a future "product-info.json
+   cannot be resolved" doesn't get mistaken for one; try `--stop` before
+   anything more invasive.
+
+**Two auto-wired tasks disabled, both because they don't apply to the
+module they got attached to (not a hidden functional regression)**:
+- Root's `:test`: `src/test/kotlin` has always been empty there (all real
+  coverage lives in the four dependent modules) -- removed `testFramework
+  (JUnit5)` from root's dependencies entirely (it was unused dead
+  configuration) since, against RustRover 2026.2.1, even having it
+  declared made `:test`'s dependency graph construction throw before
+  `enabled` is ever consulted.
+- `jupyter-platform`'s `:verifyPlugin`: that module has no `plugin.xml` of
+  its own (it's a library composed into root's distributable plugin, see
+  this file's PLATFORM adapter comment) -- the intellij-platform-gradle-
+  plugin auto-registers `verifyPlugin` there anyway, and it fails outright
+  ("plugin descriptor 'plugin.xml' is not found") against an artifact that
+  was never meant to be a standalone plugin. Disabled with `enabled =
+  false`; the real verification is root's own `:verifyPlugin`, confirmed
+  **Compatible** against RustRover 262.9437.161 (5 deprecated-API usages,
+  6 experimental-API usages, both pre-existing in `JupyterToolWindowFactory`
+  and `CodeCellView`, neither new to this bump).
+
+**New debt (open)**:
+- **`jupyter-platform`'s automated test suite (35 tests, all 5 test
+  classes) cannot run against RustRover directly** -- RustRover's own
+  distribution has no `lib/testFramework.jar`
+  (`com.intellij.project.TestProjectManager` and friends), which every
+  `@TestApplication`/`TestFixture`-based test in this module needs at
+  runtime. Confirmed structural (diffed against `ideaIC-2025.1.3`, which
+  has the jar), not a dependency-version fix away. `tasks.test { enabled =
+  false }` in `jupyter-platform/build.gradle.kts`, with the same reasoning
+  recorded there. The clean fix -- compile against RustRover, run this
+  module's tests against a full IDE (IC) that still has test-framework
+  support -- needs the intellij-platform-gradle-plugin to support two
+  different platform targets in one module (compile vs. test), which
+  isn't set up here. Until then: `compileTestKotlin` still runs (a real
+  compile break in test code is still caught), only execution is skipped.
+  Revisit if this gap ever blocks something real, or if a future plugin
+  version adds that support.
 
 ## Revised roadmap: remaining work
 
@@ -471,9 +604,11 @@ platform-API decision in this codebase.
 
 ### Roadmap status recap (as of this section)
 
-(a), (b), (c), (e1), (e2) -- done, see their own entries above. (d) --
-still open, not picked up by this section, see its own entry. (f) --
-this section, in progress as of this commit.
+(a), (b), (c), (e1), (e2), (f) -- done, see their own entries above. (d) --
+still open, not picked up by this section, see its own entry. (g) --
+platform compatibility bump to RustRover 2026.2/build 262, done, see its
+own section below (new debt: jupyter-platform's test suite can't run
+against RustRover directly, tracked in the debt registry).
 
 ## Proposed order for (c), (d), (e) -- historical, all but (d) now done
 
