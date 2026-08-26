@@ -381,6 +381,135 @@ class NotebookControllerTest {
         assertTrue(cellC !in controller.state.value.executingCells)
     }
 
+    @Test
+    fun `InsertCell at head, middle, and tail produces the right order`() {
+        val controller = NotebookController(
+            notebookWith(codeCell(cellA, "a"), codeCell(cellB, "b")),
+            FakeKernelGateway(),
+            FakeNotebookRepository(),
+        )
+
+        controller.dispatch(NotebookIntent.InsertCell(afterCellId = null, type = CellType.CODE))
+        val afterHead = controller.state.value.notebook.cells
+        assertEquals(listOf(cellA, cellB), afterHead.drop(1).map { it.id })
+        val headId = afterHead.first().id
+
+        controller.dispatch(NotebookIntent.InsertCell(afterCellId = cellA, type = CellType.MARKDOWN))
+        val afterMiddle = controller.state.value.notebook.cells
+        assertEquals(listOf(headId, cellA), afterMiddle.take(2).map { it.id })
+        assertEquals(cellB, afterMiddle.last().id)
+        val middleId = afterMiddle[2].id
+
+        controller.dispatch(NotebookIntent.InsertCell(afterCellId = cellB, type = CellType.CODE))
+        val afterTail = controller.state.value.notebook.cells
+        assertEquals(listOf(headId, cellA, middleId, cellB), afterTail.dropLast(1).map { it.id })
+
+        assertTrue(controller.state.value.isDirty)
+        assertEquals(afterTail.last().id, controller.state.value.selectedCell) { "the just-inserted cell should be selected" }
+    }
+
+    @Test
+    fun `DeleteCell removes only the targeted cell and leaves the rest intact`() {
+        val controller = NotebookController(
+            notebookWith(codeCell(cellA, "a"), codeCell(cellB, "b")),
+            FakeKernelGateway(),
+            FakeNotebookRepository(),
+        )
+
+        controller.dispatch(NotebookIntent.DeleteCell(cellA))
+
+        val state = controller.state.value
+        assertEquals(listOf(cellB), state.notebook.cells.map { it.id })
+        assertEquals("b", state.notebook.cellSource(cellB))
+        assertTrue(state.isDirty)
+    }
+
+    @Test
+    fun `deleting the selected cell selects the cell that slides into its place`() {
+        val cellC = CellId("c")
+        val controller = NotebookController(
+            notebookWith(codeCell(cellA, "a"), codeCell(cellB, "b"), codeCell(cellC, "c")),
+            FakeKernelGateway(),
+            FakeNotebookRepository(),
+        )
+        controller.dispatch(NotebookIntent.SelectCell(cellB))
+
+        controller.dispatch(NotebookIntent.DeleteCell(cellB))
+
+        assertEquals(cellC, controller.state.value.selectedCell)
+    }
+
+    @Test
+    fun `deleting the selected last cell selects the new last cell`() {
+        val controller = NotebookController(
+            notebookWith(codeCell(cellA, "a"), codeCell(cellB, "b")),
+            FakeKernelGateway(),
+            FakeNotebookRepository(),
+        )
+        controller.dispatch(NotebookIntent.SelectCell(cellB))
+
+        controller.dispatch(NotebookIntent.DeleteCell(cellB))
+
+        assertEquals(cellA, controller.state.value.selectedCell)
+    }
+
+    @Test
+    fun `deleting the only remaining selected cell clears selection to null, not a dangling id`() {
+        val controller = NotebookController(notebookWith(codeCell(cellA, "a")), FakeKernelGateway(), FakeNotebookRepository())
+        controller.dispatch(NotebookIntent.SelectCell(cellA))
+
+        controller.dispatch(NotebookIntent.DeleteCell(cellA))
+
+        assertEquals(null, controller.state.value.selectedCell)
+        assertTrue(controller.state.value.notebook.cells.isEmpty())
+    }
+
+    @Test
+    fun `MoveCell up and down reorders, and is a no-op past either boundary`() {
+        val cellC = CellId("c")
+        val controller = NotebookController(
+            notebookWith(codeCell(cellA, "a"), codeCell(cellB, "b"), codeCell(cellC, "c")),
+            FakeKernelGateway(),
+            FakeNotebookRepository(),
+        )
+
+        controller.dispatch(NotebookIntent.MoveCell(cellA, MoveDirection.UP))
+        assertEquals(listOf(cellA, cellB, cellC), controller.state.value.notebook.cells.map { it.id }) {
+            "moving the first cell UP must be a no-op"
+        }
+
+        controller.dispatch(NotebookIntent.MoveCell(cellB, MoveDirection.UP))
+        assertEquals(listOf(cellB, cellA, cellC), controller.state.value.notebook.cells.map { it.id })
+
+        controller.dispatch(NotebookIntent.MoveCell(cellC, MoveDirection.DOWN))
+        assertEquals(listOf(cellB, cellA, cellC), controller.state.value.notebook.cells.map { it.id }) {
+            "moving the last cell DOWN must be a no-op"
+        }
+
+        controller.dispatch(NotebookIntent.MoveCell(cellA, MoveDirection.DOWN))
+        assertEquals(listOf(cellB, cellC, cellA), controller.state.value.notebook.cells.map { it.id })
+        assertTrue(controller.state.value.isDirty)
+    }
+
+    @Test
+    fun `DeleteCell and MoveCell on an executing cell are rejected, not applied`() = runBlocking {
+        val gateway = ControllableKernelGateway()
+        val controller = readyController(gateway, notebookWith(codeCell(cellA, "a"), codeCell(cellB, "b")))
+        controller.dispatch(NotebookIntent.ExecuteCell(cellA))
+        controller.awaitState { cellA in it.executingCells }
+        val stateWhileExecuting = controller.state.value
+
+        controller.dispatch(NotebookIntent.DeleteCell(cellA))
+        controller.dispatch(NotebookIntent.MoveCell(cellA, MoveDirection.DOWN))
+
+        assertEquals(listOf(cellA, cellB), controller.state.value.notebook.cells.map { it.id }) {
+            "both operations must be rejected while cellA is executing"
+        }
+        assertTrue(!stateWhileExecuting.isDirty)
+        gateway.release("a")
+        controller.close()
+    }
+
     private fun Notebook.cellSource(id: CellId): String =
         (cells.single { it.id == id } as CodeCell).source.text
 

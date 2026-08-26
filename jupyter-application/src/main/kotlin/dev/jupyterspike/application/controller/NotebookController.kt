@@ -10,12 +10,14 @@ import dev.jupyterspike.application.usecase.SaveNotebook
 import dev.jupyterspike.application.usecase.StartKernel as StartKernelUseCase
 import dev.jupyterspike.domain.Cell
 import dev.jupyterspike.domain.CellId
+import dev.jupyterspike.domain.CellMetadata
 import dev.jupyterspike.domain.CodeCell
 import dev.jupyterspike.domain.MarkdownCell
 import dev.jupyterspike.domain.Notebook
 import dev.jupyterspike.domain.NotebookRepository
 import dev.jupyterspike.domain.RawCell
 import dev.jupyterspike.domain.Source
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -126,6 +128,15 @@ class NotebookController(
 
             is NotebookIntent.StartKernel ->
                 scope.launch { handleStartKernel(intent) }
+
+            is NotebookIntent.InsertCell ->
+                handleInsertCell(intent)
+
+            is NotebookIntent.DeleteCell ->
+                handleDeleteCell(intent)
+
+            is NotebookIntent.MoveCell ->
+                handleMoveCell(intent)
         }
     }
 
@@ -171,6 +182,127 @@ class NotebookController(
         is CodeCell -> copy(source = source)
         is MarkdownCell -> copy(source = source)
         is RawCell -> copy(source = source)
+    }
+
+    /**
+     * [afterCellId] null means "insert at index 0"; an id not currently in
+     * the notebook (stale UI state, a race) appends at the tail rather than
+     * throwing -- same "don't crash on a slightly-stale caller" posture as
+     * [handleDeleteCell]/[handleMoveCell] below, and there is no wrong
+     * position to fall back to that would be worse than "somewhere, not
+     * lost". The new cell becomes [NotebookUiState.selectedCell] -- there is
+     * no UI action yet that sets selection any other way (roadmap (c) left
+     * that prerequisite unfinished on purpose, see the roadmap doc), so this
+     * is the only source of a non-null selection today, and it's the
+     * obviously useful one: the cell just inserted is the one about to be
+     * typed into.
+     *
+     * Id generation: a fresh [UUID], not an injected [dev.jupyterspike.application.kernel.KernelId]-style
+     * port -- there is no `IdGenerator` port in this codebase (the roadmap
+     * doc's debt registry notes it was never built, nothing needed it until
+     * now) and [dev.jupyterspike.domain.mapper.NotebookMapper] already
+     * generates cell ids the same way (a bare `UUID.randomUUID()`) for
+     * nbformat cells missing an `id` field -- same precedent, not a new one.
+     */
+    private fun handleInsertCell(intent: NotebookIntent.InsertCell) {
+        val newCell = newCell(intent.type)
+        _state.update { current ->
+            val cells = current.notebook.cells
+            val insertIndex = when (val afterId = intent.afterCellId) {
+                null -> 0
+                else -> cells.indexOfFirst { it.id == afterId }.let { if (it == -1) cells.size else it + 1 }
+            }
+            current.copy(
+                notebook = current.notebook.copy(cells = cells.toMutableList().apply { add(insertIndex, newCell) }),
+                isDirty = true,
+                selectedCell = newCell.id,
+            )
+        }
+    }
+
+    private fun newCell(type: CellType): Cell {
+        val id = CellId(UUID.randomUUID().toString())
+        return when (type) {
+            CellType.CODE -> CodeCell(id = id, metadata = CellMetadata(), source = Source(""))
+            CellType.MARKDOWN -> MarkdownCell(id = id, metadata = CellMetadata(), source = Source(""))
+        }
+    }
+
+    /**
+     * Refuses (no-op) if [dev.jupyterspike.application.controller.NotebookIntent.DeleteCell.cellId]
+     * is in [NotebookUiState.executingCells] -- an explicit choice, not an
+     * oversight (roadmap (c) calls this out as the likeliest source of
+     * incoherent state if left undefined). Deleting a cell whose
+     * [executeOneCell] coroutine is still running out from under it would
+     * either leave that coroutine updating a [CellId] no longer in
+     * [NotebookUiState.notebook] (harmless but confusing -- executingCells
+     * would clear a cell that's already gone) or, worse, race
+     * [dev.jupyterspike.application.controller.NotebookIntent.DeleteCell]
+     * against output still arriving on [events] for a cell the UI has
+     * already stopped rendering. Rejecting is simpler and safer than
+     * cancelling the execution first (that would need to be a suspend
+     * operation, unlike every other structural intent here) -- the user can
+     * just wait for the cell to finish or hit Interrupt first.
+     *
+     * Selection after delete: if the deleted cell wasn't selected, selection
+     * is untouched. If it was, the cell that slides into its old index
+     * becomes selected (the "next" cell, in reading order); if the deleted
+     * cell was last, the new last cell is selected instead; if the notebook
+     * is now empty, selection clears to null -- never a dangling [CellId].
+     */
+    private fun handleDeleteCell(intent: NotebookIntent.DeleteCell) {
+        val current = _state.value
+        if (intent.cellId in current.executingCells) return
+
+        val cells = current.notebook.cells
+        val index = cells.indexOfFirst { it.id == intent.cellId }
+        if (index == -1) return
+
+        val updatedCells = cells.toMutableList().apply { removeAt(index) }
+        val newSelected = when {
+            current.selectedCell != intent.cellId -> current.selectedCell
+            updatedCells.isEmpty() -> null
+            index < updatedCells.size -> updatedCells[index].id
+            else -> updatedCells.last().id
+        }
+        _state.update {
+            it.copy(
+                notebook = it.notebook.copy(cells = updatedCells),
+                isDirty = true,
+                selectedCell = newSelected,
+            )
+        }
+    }
+
+    /**
+     * Same executing-cell guard as [handleDeleteCell], same reasoning: a
+     * cell moving out from under its own in-flight [executeOneCell] would
+     * make "which cell is at this index" ambiguous while
+     * [NotebookUiState.executingCells] is still keyed by [CellId] (that part
+     * stays correct either way) but the notebook-order-dependent parts
+     * (Run All's snapshot, save order) would be observing a list that moved
+     * mid-execution for no benefit -- reject and let the user retry after
+     * it finishes. A move past either end of the list (already first cell +
+     * UP, already last cell + DOWN) is a silent no-op, not an error -- the
+     * UI's up/down buttons don't know the boundary either, disabling them
+     * per-position is (e2) polish, not required for correctness here.
+     */
+    private fun handleMoveCell(intent: NotebookIntent.MoveCell) {
+        val current = _state.value
+        if (intent.cellId in current.executingCells) return
+
+        val cells = current.notebook.cells
+        val index = cells.indexOfFirst { it.id == intent.cellId }
+        if (index == -1) return
+
+        val newIndex = when (intent.direction) {
+            MoveDirection.UP -> index - 1
+            MoveDirection.DOWN -> index + 1
+        }
+        if (newIndex < 0 || newIndex >= cells.size) return
+
+        val updatedCells = cells.toMutableList().apply { add(newIndex, removeAt(index)) }
+        _state.update { it.copy(notebook = it.notebook.copy(cells = updatedCells), isDirty = true) }
     }
 
     private suspend fun handleSave() {

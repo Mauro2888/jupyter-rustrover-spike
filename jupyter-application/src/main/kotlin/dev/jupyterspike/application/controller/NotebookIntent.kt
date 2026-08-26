@@ -57,4 +57,34 @@ sealed interface NotebookIntent {
 
     data object Interrupt : NotebookIntent
     data class StartKernel(val spec: KernelSpec) : NotebookIntent
+
+    /**
+     * Structural editing (roadmap (c)) -- pure in-memory mutation of
+     * [NotebookUiState.notebook]'s cell list, same "no repository, isDirty =
+     * true" pattern as [UpdateSource]; persisting is still [Save]'s job
+     * alone. See [NotebookController]'s handlers for exact semantics
+     * (insert position, id generation, the executing-cell guard on
+     * [DeleteCell]/[MoveCell]).
+     */
+    data class InsertCell(val afterCellId: CellId?, val type: CellType) : NotebookIntent
+    data class DeleteCell(val cellId: CellId) : NotebookIntent
+    data class MoveCell(val cellId: CellId, val direction: MoveDirection) : NotebookIntent
 }
+
+/**
+ * What [NotebookIntent.InsertCell] can create. Only the two types the real
+ * use case (roadmap doc, "uso reale accertato") actually needs -- script
+ * cells and the occasional prose note; [dev.jupyterspike.domain.RawCell] has
+ * no editing UI at all yet (see [dev.jupyterspike.platform.editor.MarkdownCellView]),
+ * so there is nothing that would ever construct one here.
+ */
+enum class CellType { CODE, MARKDOWN }
+
+/**
+ * [NotebookIntent.MoveCell]'s direction, not a target index -- matches the
+ * UI the roadmap doc itself recommends for (c) ("frecce su/giù... non
+ * drag&drop"), and a relative one-step move is trivially safe at the list
+ * boundaries (clamped to a no-op, see [NotebookController.handleMoveCell])
+ * in a way an arbitrary target index would need extra validation for.
+ */
+enum class MoveDirection { UP, DOWN }
