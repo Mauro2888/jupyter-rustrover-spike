@@ -8,24 +8,32 @@ import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.event.DocumentListener
+import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
-import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.UIUtil
 import dev.jupyterspike.application.controller.MoveDirection
 import dev.jupyterspike.domain.CellId
 import dev.jupyterspike.domain.CodeCell
+import dev.jupyterspike.domain.ExecutionCount
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
+import java.awt.event.FocusAdapter
+import java.awt.event.FocusEvent
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
 import java.net.URI
-import javax.swing.BorderFactory
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JEditorPane
 import javax.swing.JPanel
+import javax.swing.SwingConstants
 import javax.swing.Timer
 import javax.swing.event.HyperlinkEvent
 import javax.swing.text.html.HTML
@@ -78,6 +86,27 @@ import javax.swing.text.html.HTMLDocument
  * wiring still needs to show *something* happened. The porting plan's own
  * JCEF renderer (PR 7) replaces this outright, not incrementally.
  *
+ * SCROLL (roadmap (e2), the "insidious" part): an IntelliJ [Editor] embedded
+ * inside another scrollable container is a classic Swing trap -- by default
+ * its own [EditorEx.getScrollPane] wants to be the thing that scrolls, which
+ * inside [NotebookEditorPanel]'s outer `JBScrollPane` means nested
+ * scrollbars and a viewport that never grows past its initial size. Fixed
+ * here by disabling both of the Editor's own scrollbars
+ * ([EditorEx.setVerticalScrollbarVisible]/[EditorEx.setHorizontalScrollbarVisible]),
+ * turning on soft wraps (so a long line never needs horizontal scrolling
+ * instead), and wrapping [editor]'s component in [editorHeightHost], whose
+ * `getPreferredSize()` is overridden to report the Editor's actual visual
+ * content height (`(visual line count) * lineHeight`, wrap-aware via
+ * [Editor.offsetToVisualPosition] -- NOT [com.intellij.openapi.editor.Document.getLineCount],
+ * which is wrap-*unaware*) instead of whatever the hidden scroll pane would
+ * otherwise report. [NotebookEditorPanel]'s outer `JBScrollPane` is then the
+ * only scrollbar in the whole editor -- see that class's own doc comment.
+ * [updateContentHeight] re-triggers this on every document change (typing
+ * grows/shrinks the cell immediately, not just on the next full panel
+ * rebuild) and on every width change of [Editor.getContentComponent] (soft
+ * wrap points move when the cell gets wider/narrower, e.g. the IDE window
+ * resizing).
+ *
  * Must be created on Dispatchers.EDT (EditorFactory is UI-thread-only) and
  * disposed exactly once via [dispose] -- the owning [NotebookEditorPanel]
  * registers this with Disposer, never releases the editor itself.
@@ -89,6 +118,7 @@ class CodeCellView(
     private val onSourceChanged: (CellId, String) -> Unit = { _, _ -> },
     private val onDelete: (CellId) -> Unit = {},
     private val onMove: (CellId, MoveDirection) -> Unit = { _, _ -> },
+    private val onSelect: (CellId) -> Unit = {},
     private val debounceMs: Int = DEBOUNCE_MS,
 ) : Disposable {
 
@@ -112,15 +142,67 @@ class CodeCellView(
         isRepeats = false
     }
 
+    // EditorFactory.createEditor always returns an EditorImpl in every
+    // IntelliJ Platform version, including this pinned 2025.1.3 build
+    // (verified: EditorEx is the interface EditorImpl implements, decompiled
+    // alongside Editor/EditorSettings for this class's scroll-sizing work)
+    // -- this cast is a standard, safe IntelliJ Platform idiom, not a guess.
+    private val editorEx = editor as EditorEx
+
+    private var lastExecutionCount: ExecutionCount? = cell.executionCount
+
     init {
+        editorEx.setVerticalScrollbarVisible(false)
+        editorEx.setHorizontalScrollbarVisible(false)
+        // Soft wrap instead of horizontal scroll -- see the class doc
+        // comment's SCROLL section: this cell has no scrollbar of its own at
+        // all now, so a long line without wrapping would just be clipped,
+        // invisible past the cell's width, with no way to reach it.
+        editor.settings.isUseSoftWraps = true
+
         editor.document.addDocumentListener(object : DocumentListener {
             override fun documentChanged(event: DocumentEvent) {
                 if (!suppressDocumentEvents) debounceTimer.restart()
+                updateContentHeight()
             }
+        })
+        // Soft wrap points move when the cell's width changes (e.g. the IDE
+        // window resizing) even with no document edit at all -- content
+        // height must be recomputed then too, not just on typing.
+        editor.contentComponent.addComponentListener(object : ComponentAdapter() {
+            override fun componentResized(e: ComponentEvent) = updateContentHeight()
+        })
+        // Roadmap (e2), point 4: Tab-focusing into this cell's editor is
+        // both how a mouse user's click ends up selecting it (focus follows
+        // click for an editable Editor) and, more importantly, how a
+        // keyboard-only user selects a cell at all -- see HoverReveal's doc
+        // comment for why that matters (it's what makes this cell's
+        // Delete/Up/Down toolbar keyboard-reachable, not just mouse-hover-
+        // reachable).
+        editor.contentComponent.addFocusListener(object : FocusAdapter() {
+            override fun focusGained(e: FocusEvent) = onSelect(cellId)
         })
     }
 
     private val statusLabel = JBLabel("")
+
+    // Jupyter-style execution indicator to the left of the cell -- "[3]" once
+    // run and saved with that execution_count, "[ ]" if never run, "[*]"
+    // while running (see setRunning). Static otherwise: applying a FRESH
+    // execution_count onto the domain Cell after a Run is streaming-reducer
+    // wiring (porting plan PR 8, not built) -- this label reflects whatever
+    // execution_count the cell had at load time, plus the live running
+    // state this class already tracks, nothing more. Not a debt introduced
+    // here, just a boundary this label makes visible instead of silently
+    // implying a liveness it doesn't have.
+    private val executionCountLabel = JBLabel(executionCountText(running = false)).apply {
+        font = UIUtil.getLabelFont()
+        foreground = UIUtil.getContextHelpForeground()
+        horizontalAlignment = SwingConstants.RIGHT
+        verticalAlignment = SwingConstants.TOP
+        border = JBUI.Borders.empty(4, 8)
+        preferredSize = Dimension(JBUI.scale(EXECUTION_LABEL_WIDTH), preferredSize.height)
+    }
 
     // JEditorPane(text/html) instead of a plain JTextArea so http/https URLs
     // in the output can be rendered as real clickable links -- see
@@ -139,24 +221,28 @@ class CodeCellView(
         }
     }
 
+    private val outputScrollPane = JBScrollPane(outputArea).apply {
+        preferredSize = Dimension(preferredSize.width, JBUI.scale(OUTPUT_HEIGHT))
+        border = JBUI.Borders.customLineTop(JBUI.CurrentTheme.Editor.BORDER_COLOR)
+    }
+
     /** Raw accumulated text, independent of HTML rendering -- what [outputText] reports. */
     private val rawOutput = StringBuilder()
 
-    // Cell-level controls (roadmap (e1): "a defined place for controls" --
-    // structural only, not the toolbar's look). Run lives here today; (c)'s
-    // per-cell delete/move controls are the next thing that goes in this
-    // panel, not a new one -- (e2) is what may later restyle it (icons vs
-    // JButton text), that's separate from where it lives.
+    // Cell-level controls (roadmap (e1): "a defined place for controls").
+    // Hidden by default -- see HoverReveal's doc comment (roadmap (e2),
+    // point 5): with many cells, always-visible per-cell controls are noise.
     private val cellToolbar = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+        isVisible = false
         // Explicit FlowLayout.LEFT -- manual verification (see the git log
         // for this change) found the default-constructed JPanel's FlowLayout
         // rendering Run at the far right of the cell, not next to the code
         // it runs, on a panel this wide.
         add(JButton("Run").apply { addActionListener { onRun(cellId) } })
         add(statusLabel)
-        // Delete/Up/Down: functional only this PR (roadmap (c)) -- plain
-        // JButton text, no icons/tooltips/disabled-at-boundary state, that's
-        // (e2). NotebookController.handleMoveCell already no-ops a move past
+        // Delete/Up/Down: functional only this PR (roadmap (c)/(e2)) -- plain
+        // JButton text, no icons/tooltips/disabled-at-boundary state.
+        // NotebookController.handleMoveCell already no-ops a move past
         // either end of the list, so there's nothing incorrect about leaving
         // Up/Down always enabled here, just not polished.
         add(JButton("Delete").apply { addActionListener { onDelete(cellId) } })
@@ -164,23 +250,61 @@ class CodeCellView(
         add(JButton("Down").apply { addActionListener { onMove(cellId, MoveDirection.DOWN) } })
     }
 
+    private val hoverReveal = HoverReveal(cellToolbar) { isSelected }
+
+    // See the class doc comment's SCROLL section -- getPreferredSize()
+    // reports the Editor's actual visual content height instead of the
+    // (now scrollbar-less, otherwise arbitrarily-sized) Editor component's
+    // own notion of preferred size.
+    private val editorHeightHost = object : JPanel(BorderLayout()) {
+        override fun getPreferredSize(): Dimension {
+            val natural = super.getPreferredSize()
+            return Dimension(natural.width, contentHeightPx())
+        }
+    }.apply { add(editor.component, BorderLayout.CENTER) }
+
     val component: JComponent = JPanel(BorderLayout()).apply {
+        add(executionCountLabel, BorderLayout.WEST)
         add(cellToolbar, BorderLayout.NORTH)
-        add(editor.component, BorderLayout.CENTER)
-        add(
-            JBScrollPane(outputArea).apply { preferredSize = Dimension(preferredSize.width, OUTPUT_HEIGHT) },
-            BorderLayout.SOUTH,
-        )
+        add(editorHeightHost, BorderLayout.CENTER)
+        add(outputScrollPane, BorderLayout.SOUTH)
+        addMouseListener(object : MouseAdapter() {
+            override fun mousePressed(e: MouseEvent) = onSelect(cellId)
+        })
+    }
+
+    init {
+        // Every component whose bounds the user would consider "still
+        // hovering this cell" -- see HoverReveal's own doc comment for why
+        // missing one here reintroduces flicker at that specific boundary.
+        hoverReveal.watch(component, executionCountLabel, cellToolbar, editorHeightHost, editor.component, outputScrollPane)
     }
 
     var isRunning: Boolean = false
         private set
 
+    private var isSelected: Boolean = false
+
     /** Must be called on Dispatchers.EDT -- touches Swing components. */
     fun setRunning(running: Boolean) {
         isRunning = running
         statusLabel.text = if (running) "running..." else ""
-        editor.component.border = if (running) RUNNING_BORDER else null
+        executionCountLabel.text = executionCountText(running)
+    }
+
+    /**
+     * Roadmap (e2), point 4: [NotebookEditorPanel] calls this for every cell
+     * on every [dev.jupyterspike.application.controller.NotebookUiState]
+     * emission, telling it whether it's the one in
+     * [dev.jupyterspike.application.controller.NotebookUiState.selectedCell]
+     * -- drives [hoverReveal]'s pinned-visible state (see that class's doc
+     * comment). The visible "this cell is selected" border/frame chrome
+     * lives in [NotebookEditorPanel], not here -- this view only owns what's
+     * inside the cell itself.
+     */
+    fun setSelected(selected: Boolean) {
+        isSelected = selected
+        hoverReveal.refresh()
     }
 
     /**
@@ -226,6 +350,9 @@ class CodeCellView(
             editor.document.insertString(editor.document.textLength, char.toString())
         }
     }
+
+    /** Test-only: the live content height [editorHeightHost] reports, without reaching into the Editor itself -- see the class doc comment's SCROLL section. */
+    internal val contentHeight: Int get() = editorHeightHost.preferredSize.height
 
     /** Must be called on Dispatchers.EDT -- touches Swing components. */
     fun appendOutput(text: String) {
@@ -325,11 +452,36 @@ class CodeCellView(
         return scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)
     }
 
+    private fun executionCountText(running: Boolean): String = when {
+        running -> "[*]"
+        lastExecutionCount != null -> "[${lastExecutionCount!!.value}]"
+        else -> "[ ]"
+    }
+
+    /**
+     * Wrap-aware content height in pixels -- see the class doc comment's
+     * SCROLL section. [Editor.offsetToVisualPosition] maps the last offset
+     * in the document to its VISUAL line (post-wrap), which is what
+     * [editorHeightHost] needs; [com.intellij.openapi.editor.Document.getLineCount]
+     * would undercount whenever soft wrap has split a logical line into
+     * more than one visual row.
+     */
+    private fun contentHeightPx(): Int {
+        val visualEndLine = editor.offsetToVisualPosition(editor.document.textLength).line
+        return (visualEndLine + 1) * editor.lineHeight + JBUI.scale(EDITOR_VERTICAL_PADDING)
+    }
+
+    private fun updateContentHeight() {
+        editorHeightHost.revalidate()
+        editorHeightHost.repaint()
+    }
+
     private companion object {
         const val LANGUAGE_EXTENSION = "py"
         const val OUTPUT_HEIGHT = 80
         const val DEBOUNCE_MS = 400
-        val RUNNING_BORDER = BorderFactory.createLineBorder(JBColor.ORANGE, 2)
+        const val EDITOR_VERTICAL_PADDING = 8
+        const val EXECUTION_LABEL_WIDTH = 48
         val URL_PATTERN = Regex("""https?://[^\s<>"']+""")
     }
 }
