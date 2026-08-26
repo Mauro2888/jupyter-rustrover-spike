@@ -161,26 +161,25 @@ class JupyterFileEditor(
         addActionListener { controller?.dispatch(NotebookIntent.Interrupt) }
     }
 
-    // Insert always appends after the current last cell (or at index 0 if
-    // there are none) -- NOT "after the selected cell". NotebookUiState.selectedCell
-    // is only ever set by NotebookController.handleInsertCell itself right
-    // now (roadmap (c) left "select a cell by clicking it" unwired on
-    // purpose, see the roadmap doc's own note that this was still an open
-    // prerequisite) -- building "insert after selection" on a selection
-    // nothing else ever changes would be a control whose behavior looks
-    // arbitrary to a user who has no way to move that selection. Appending
-    // at the tail is predictable regardless of selection state, and chains
-    // naturally: each insert selects the cell it just created (see
-    // NotebookController.handleInsertCell), so repeated clicks add cells in
-    // order, tail to tail.
+    // Roadmap (e2), point 4 revises (c)'s original choice here: (c) always
+    // appended at the tail because selectedCell was never set by anything
+    // except InsertCell itself, so "insert after selection" would have been
+    // a control whose behavior looked arbitrary to a user with no way to
+    // move that selection. Selection is now wired to click/Tab-focus (see
+    // CodeCellView/MarkdownCellView's onSelect), so "insert after the
+    // currently selected cell" is a real, predictable behavior -- falls
+    // back to appending at the tail when nothing is selected (a fresh
+    // notebook, or before the user has clicked into any cell yet), same
+    // policy (c) already had for that case.
     private val addCodeCellButton = JButton("+ Code Cell").apply {
-        addActionListener { controller?.dispatch(NotebookIntent.InsertCell(afterCellId = lastCellId(), type = CellType.CODE)) }
+        addActionListener { controller?.dispatch(NotebookIntent.InsertCell(afterCellId = insertAfterId(), type = CellType.CODE)) }
     }
     private val addMarkdownCellButton = JButton("+ Markdown Cell").apply {
-        addActionListener { controller?.dispatch(NotebookIntent.InsertCell(afterCellId = lastCellId(), type = CellType.MARKDOWN)) }
+        addActionListener { controller?.dispatch(NotebookIntent.InsertCell(afterCellId = insertAfterId(), type = CellType.MARKDOWN)) }
     }
 
-    private fun lastCellId(): CellId? = controller?.state?.value?.notebook?.cells?.lastOrNull()?.id
+    private fun insertAfterId(): CellId? =
+        controller?.state?.value?.let { it.selectedCell ?: it.notebook.cells.lastOrNull()?.id }
 
     // Best-effort local Ctrl+S/Cmd+S -- see the class doc comment for why
     // this can never be the *only* way to save. Bound in init{} to whatever
@@ -272,6 +271,7 @@ class JupyterFileEditor(
                     onSourceChanged = { cellId, text -> controller?.dispatch(NotebookIntent.UpdateSource(cellId, Source(text))) },
                     onDeleteCell = { cellId -> controller?.dispatch(NotebookIntent.DeleteCell(cellId)) },
                     onMoveCell = { cellId, direction -> controller?.dispatch(NotebookIntent.MoveCell(cellId, direction)) },
+                    onSelectCell = { cellId -> controller?.dispatch(NotebookIntent.SelectCell(cellId)) },
                 )
                 Disposer.register(this@JupyterFileEditor, panel)
                 notebookPanel = panel
@@ -403,10 +403,14 @@ class JupyterFileEditor(
                     kernelStateLabel.text = "Kernel: ${kernelState.label()}"
                     // No-op unless uiState.notebook's cell list actually
                     // changed since the last emission -- see
-                    // NotebookEditorPanel.updateCells's own guard. Nothing
-                    // dispatches a structural change yet ((c)), but the panel
-                    // must react correctly once something does.
+                    // NotebookEditorPanel.updateCells's own guard.
                     notebookPanel?.updateCells(uiState.notebook)
+                    // setSelectedCell/setExecutingCells have their own,
+                    // separate no-op guards (see NotebookEditorPanel) -- both
+                    // are cheap (border swap only) even when they do run, no
+                    // need to gate the calls themselves here.
+                    notebookPanel?.setSelectedCell(uiState.selectedCell)
+                    notebookPanel?.setExecutingCells(uiState.executingCells)
                     notebookPanel?.codeCellViews?.forEach { (cellId, view) ->
                         view.setRunning(cellId in uiState.executingCells)
                     }
