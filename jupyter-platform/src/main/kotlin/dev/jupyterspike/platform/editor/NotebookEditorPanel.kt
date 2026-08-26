@@ -76,6 +76,12 @@ class NotebookEditorPanel(
     private val onDeleteCell: (CellId) -> Unit = {},
     private val onMoveCell: (CellId, MoveDirection) -> Unit = { _, _ -> },
     private val onSelectCell: (CellId) -> Unit = {},
+    // Roadmap (f): only CodeCell has a Run concept at all, so these two
+    // (unlike onDeleteCell/onMoveCell/onSelectCell above) are threaded to
+    // CodeCellView only, not MarkdownCellView -- see CodeCellView's own doc
+    // comment for what each one does.
+    private val onRunAndSelectNext: (CellId) -> Unit = {},
+    private val onRunAndInsertBelow: (CellId) -> Unit = {},
 ) : JPanel(), Disposable {
 
     var preferredFocusedComponent: JComponent? = null
@@ -157,6 +163,8 @@ class NotebookEditorPanel(
                             onDelete = onDeleteCell,
                             onMove = onMoveCell,
                             onSelect = onSelectCell,
+                            onRunAndSelectNext = onRunAndSelectNext,
+                            onRunAndInsertBelow = onRunAndInsertBelow,
                         ).also { Disposer.register(this, it) }
                     }
                     view.component

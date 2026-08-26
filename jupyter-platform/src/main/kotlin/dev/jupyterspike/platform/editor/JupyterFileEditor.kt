@@ -279,6 +279,8 @@ class JupyterFileEditor(
                     onDeleteCell = { cellId -> controller?.dispatch(NotebookIntent.DeleteCell(cellId)) },
                     onMoveCell = { cellId, direction -> controller?.dispatch(NotebookIntent.MoveCell(cellId, direction)) },
                     onSelectCell = { cellId -> controller?.dispatch(NotebookIntent.SelectCell(cellId)) },
+                    onRunAndSelectNext = ::runCellAndSelectNext,
+                    onRunAndInsertBelow = ::runCellAndInsertBelow,
                 )
                 Disposer.register(this@JupyterFileEditor, panel)
                 notebookPanel = panel
@@ -307,6 +309,46 @@ class JupyterFileEditor(
             ensureKernelStarted()
             controller?.dispatch(NotebookIntent.ExecuteAll)
         }
+    }
+
+    /**
+     * Roadmap (f), Shift+Enter: runs [cellId] like [runCell] does, and
+     * (independently, not waiting for the run to finish -- real Jupyter
+     * moves the selection immediately, the execution itself happens in the
+     * background) moves [NotebookIntent.SelectCell] to the next cell in
+     * notebook order, or -- if [cellId] is already the last cell --
+     * dispatches [NotebookIntent.InsertCell] at the tail instead (Jupyter's
+     * own choice for Shift+Enter on the last cell, picked here too: it's
+     * the more useful default for the "type a cell, run it, keep going"
+     * workflow this codebase's confirmed real usage matches -- see PLAN.md).
+     * `InsertCell` already sets the new cell as selected on its own (see
+     * `NotebookController.handleInsertCell`), so there is nothing left to
+     * do in that branch beyond dispatching it.
+     */
+    internal fun runCellAndSelectNext(cellId: CellId) {
+        runCell(cellId)
+        val ctrl = controller ?: return
+        val cells = ctrl.state.value.notebook.cells
+        val index = cells.indexOfFirst { it.id == cellId }
+        if (index == -1) return
+        if (index == cells.lastIndex) {
+            ctrl.dispatch(NotebookIntent.InsertCell(afterCellId = cellId, type = CellType.CODE))
+        } else {
+            ctrl.dispatch(NotebookIntent.SelectCell(cells[index + 1].id))
+        }
+    }
+
+    /**
+     * Roadmap (f), Alt+Shift+Enter (see [CodeCellView.registerRunShortcuts]
+     * for why not Alt+Enter): runs [cellId] like [runCell], and
+     * unconditionally inserts a fresh cell right after it -- unlike
+     * [runCellAndSelectNext], always inserts even when [cellId] isn't last,
+     * matching Jupyter's own "run and insert below" gesture rather than
+     * "run and select next existing cell".
+     */
+    internal fun runCellAndInsertBelow(cellId: CellId) {
+        runCell(cellId)
+        controller?.dispatch(NotebookIntent.InsertCell(afterCellId = cellId, type = CellType.CODE))
     }
 
     /**

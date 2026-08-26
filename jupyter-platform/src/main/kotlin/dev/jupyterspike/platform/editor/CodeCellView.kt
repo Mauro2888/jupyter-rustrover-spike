@@ -3,6 +3,9 @@ package dev.jupyterspike.platform.editor
 import com.intellij.icons.AllIcons
 import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.CustomShortcutSet
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.Editor
@@ -12,6 +15,7 @@ import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.SystemInfo
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
@@ -27,12 +31,15 @@ import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.net.URI
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JEditorPane
+import javax.swing.KeyStroke
 import javax.swing.JPanel
 import javax.swing.SwingConstants
 import javax.swing.Timer
@@ -120,6 +127,14 @@ class CodeCellView(
     private val onDelete: (CellId) -> Unit = {},
     private val onMove: (CellId, MoveDirection) -> Unit = { _, _ -> },
     private val onSelect: (CellId) -> Unit = {},
+    // Roadmap (f): Shift+Enter's "select next, or append if this was the
+    // last cell" and Alt+Shift+Enter's "insert a new cell below" both need
+    // to know the cell's position in the notebook and dispatch a second
+    // NotebookIntent beyond ExecuteCell -- this view has no notion of
+    // "the notebook", only its own cellId, so both policies live in
+    // JupyterFileEditor (same split of responsibility onRun already has).
+    private val onRunAndSelectNext: (CellId) -> Unit = {},
+    private val onRunAndInsertBelow: (CellId) -> Unit = {},
     private val debounceMs: Int = DEBOUNCE_MS,
 ) : Disposable {
 
@@ -183,6 +198,61 @@ class CodeCellView(
         editor.contentComponent.addFocusListener(object : FocusAdapter() {
             override fun focusGained(e: FocusEvent) = onSelect(cellId)
         })
+
+        registerRunShortcuts()
+    }
+
+    /**
+     * Roadmap (f) -- the delicate part: Shift+Enter and Ctrl+Enter/Cmd+Enter
+     * both already mean something in a real IntelliJ Editor by default on
+     * this pinned platform (verified by decompiling this build's actual
+     * `keymaps/$default.xml`, not assumed): Shift+Enter is
+     * `EditorStartNewLine`, Ctrl+Enter is `EditorSplitLine`. Registering a
+     * plain global keymap action on the same keystrokes would shadow those
+     * for every Editor in the IDE, not just notebook cells -- instead this
+     * uses `registerCustomShortcutSet` scoped to [Editor.getContentComponent]
+     * only, the exact same "local override wins over the global keymap
+     * action while this component has focus" mechanism this class's own
+     * doc comment already relies on for `saveShortcutAction` in
+     * [JupyterFileEditor] -- other editors elsewhere in the IDE keep their
+     * default Shift+Enter/Ctrl+Enter behavior untouched, since the override
+     * only applies while this specific Editor's content component has
+     * focus. Chose local scoping over a real registered keymap action (the
+     * alternative that would show up, reassignable, in Settings -> Keymap)
+     * because these three gestures only make sense while focus is inside a
+     * CodeCell's own Editor -- a global action would need its own
+     * `update()` logic to figure that out via DataContext anyway, for no
+     * gain over this narrower, already-proven approach.
+     *
+     * The third gesture ("run + insert a new cell below") can't use
+     * Alt+Enter -- that's `ShowIntentionActions` globally and explicitly
+     * excluded by this section's own brief, worth keeping available even
+     * inside a Python cell's Editor (real intentions, e.g. import
+     * quick-fixes, can fire there). Ctrl+Alt+Enter and Ctrl+Shift+Enter are
+     * also already bound to real editor actions in this build's default
+     * keymap (`EditorStartNewLineBefore`/`QuickActionPopup` and
+     * `EditorCompleteStatement`, respectively) -- overriding either would
+     * cost more than Alt+Shift+Enter, whose default binding
+     * (`SplitChooser`, an editor-tab window-split picker with no meaning
+     * while typing in a cell) is the cheapest one available to give up
+     * locally.
+     */
+    private fun registerRunShortcuts() {
+        // SystemInfo.isMac, not Toolkit.getDefaultToolkit().menuShortcutKeyMaskEx:
+        // the latter initializes a real platform Toolkit, which throws
+        // HeadlessException in this codebase's headless test fixtures (the
+        // JVM has no display and java.awt.headless=true there) -- SystemInfo
+        // is a pure OS-name check, no Toolkit/AWT involved.
+        val menuMask = if (SystemInfo.isMac) InputEvent.META_DOWN_MASK else InputEvent.CTRL_DOWN_MASK
+        registerShortcut(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, InputEvent.SHIFT_DOWN_MASK)) { onRunAndSelectNext(cellId) }
+        registerShortcut(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, menuMask)) { onRun(cellId) }
+        registerShortcut(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, InputEvent.ALT_DOWN_MASK or InputEvent.SHIFT_DOWN_MASK)) { onRunAndInsertBelow(cellId) }
+    }
+
+    private fun registerShortcut(keyStroke: KeyStroke, action: () -> Unit) {
+        object : AnAction() {
+            override fun actionPerformed(e: AnActionEvent) = action()
+        }.registerCustomShortcutSet(CustomShortcutSet(keyStroke), editor.contentComponent, this)
     }
 
     private val statusLabel = JBLabel("")
