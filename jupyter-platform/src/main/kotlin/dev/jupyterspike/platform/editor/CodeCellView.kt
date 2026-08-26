@@ -14,6 +14,7 @@ import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
+import dev.jupyterspike.application.controller.MoveDirection
 import dev.jupyterspike.domain.CellId
 import dev.jupyterspike.domain.CodeCell
 import java.awt.BorderLayout
@@ -86,6 +87,8 @@ class CodeCellView(
     cell: CodeCell,
     private val onRun: (CellId) -> Unit,
     private val onSourceChanged: (CellId, String) -> Unit = { _, _ -> },
+    private val onDelete: (CellId) -> Unit = {},
+    private val onMove: (CellId, MoveDirection) -> Unit = { _, _ -> },
     private val debounceMs: Int = DEBOUNCE_MS,
 ) : Disposable {
 
@@ -151,6 +154,14 @@ class CodeCellView(
         // it runs, on a panel this wide.
         add(JButton("Run").apply { addActionListener { onRun(cellId) } })
         add(statusLabel)
+        // Delete/Up/Down: functional only this PR (roadmap (c)) -- plain
+        // JButton text, no icons/tooltips/disabled-at-boundary state, that's
+        // (e2). NotebookController.handleMoveCell already no-ops a move past
+        // either end of the list, so there's nothing incorrect about leaving
+        // Up/Down always enabled here, just not polished.
+        add(JButton("Delete").apply { addActionListener { onDelete(cellId) } })
+        add(JButton("Up").apply { addActionListener { onMove(cellId, MoveDirection.UP) } })
+        add(JButton("Down").apply { addActionListener { onMove(cellId, MoveDirection.DOWN) } })
     }
 
     val component: JComponent = JPanel(BorderLayout()).apply {

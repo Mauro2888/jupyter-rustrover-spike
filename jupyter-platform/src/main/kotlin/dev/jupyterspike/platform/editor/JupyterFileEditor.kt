@@ -18,7 +18,9 @@ import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
+import dev.jupyterspike.application.controller.CellType
 import dev.jupyterspike.application.controller.KernelUiState
+import dev.jupyterspike.application.controller.MoveDirection
 import dev.jupyterspike.application.controller.NotebookController
 import dev.jupyterspike.application.controller.NotebookIntent
 import dev.jupyterspike.application.kernel.ExecutionEvent
@@ -159,6 +161,27 @@ class JupyterFileEditor(
         addActionListener { controller?.dispatch(NotebookIntent.Interrupt) }
     }
 
+    // Insert always appends after the current last cell (or at index 0 if
+    // there are none) -- NOT "after the selected cell". NotebookUiState.selectedCell
+    // is only ever set by NotebookController.handleInsertCell itself right
+    // now (roadmap (c) left "select a cell by clicking it" unwired on
+    // purpose, see the roadmap doc's own note that this was still an open
+    // prerequisite) -- building "insert after selection" on a selection
+    // nothing else ever changes would be a control whose behavior looks
+    // arbitrary to a user who has no way to move that selection. Appending
+    // at the tail is predictable regardless of selection state, and chains
+    // naturally: each insert selects the cell it just created (see
+    // NotebookController.handleInsertCell), so repeated clicks add cells in
+    // order, tail to tail.
+    private val addCodeCellButton = JButton("+ Code Cell").apply {
+        addActionListener { controller?.dispatch(NotebookIntent.InsertCell(afterCellId = lastCellId(), type = CellType.CODE)) }
+    }
+    private val addMarkdownCellButton = JButton("+ Markdown Cell").apply {
+        addActionListener { controller?.dispatch(NotebookIntent.InsertCell(afterCellId = lastCellId(), type = CellType.MARKDOWN)) }
+    }
+
+    private fun lastCellId(): CellId? = controller?.state?.value?.notebook?.cells?.lastOrNull()?.id
+
     // Best-effort local Ctrl+S/Cmd+S -- see the class doc comment for why
     // this can never be the *only* way to save. Bound in init{} to whatever
     // shortcut the active keymap currently resolves for the "SaveAll" action
@@ -194,6 +217,8 @@ class JupyterFileEditor(
         add(runAllButton)
         add(saveButton)
         add(interruptButton)
+        add(addCodeCellButton)
+        add(addMarkdownCellButton)
     }
 
     private val rootPanel = JPanel(BorderLayout()).apply {
@@ -245,6 +270,8 @@ class JupyterFileEditor(
                     notebook,
                     onRunCell = ::runCell,
                     onSourceChanged = { cellId, text -> controller?.dispatch(NotebookIntent.UpdateSource(cellId, Source(text))) },
+                    onDeleteCell = { cellId -> controller?.dispatch(NotebookIntent.DeleteCell(cellId)) },
+                    onMoveCell = { cellId, direction -> controller?.dispatch(NotebookIntent.MoveCell(cellId, direction)) },
                 )
                 Disposer.register(this@JupyterFileEditor, panel)
                 notebookPanel = panel

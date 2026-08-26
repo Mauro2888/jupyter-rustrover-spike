@@ -4,6 +4,7 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.util.ui.JBUI
+import dev.jupyterspike.application.controller.MoveDirection
 import dev.jupyterspike.domain.CellId
 import dev.jupyterspike.domain.CodeCell
 import dev.jupyterspike.domain.MarkdownCell
@@ -42,10 +43,11 @@ import javax.swing.JPanel
  * longer being fixed. Must be built/updated on Dispatchers.EDT (Editor/
  * Document creation is UI-thread work).
  *
- * [onRunCell]/[onSourceChanged] are threaded straight through to every
- * [CodeCellView]'s Run button/debounced edit callback -- this panel doesn't
- * interpret either, JupyterFileEditor does (that's where the
- * NotebookController lives). [codeCellViews] lets the caller push execution
+ * [onRunCell]/[onSourceChanged]/[onDeleteCell]/[onMoveCell] are threaded
+ * straight through to every cell view's toolbar (roadmap (c) -- Delete/Up/
+ * Down apply to [MarkdownCellView] cells too, not just [CodeCellView]'s) --
+ * this panel doesn't interpret any of them, JupyterFileEditor does (that's
+ * where the NotebookController lives). [codeCellViews] lets the caller push execution
  * state (running indicator, output text) and reload-from-disk text back onto
  * the right cell by [CellId] without this panel needing to know anything
  * about NotebookController/StateFlow itself.
@@ -59,6 +61,8 @@ class NotebookEditorPanel(
     notebook: Notebook,
     private val onRunCell: (CellId) -> Unit,
     private val onSourceChanged: (CellId, String) -> Unit = { _, _ -> },
+    private val onDeleteCell: (CellId) -> Unit = {},
+    private val onMoveCell: (CellId, MoveDirection) -> Unit = { _, _ -> },
 ) : JPanel(), Disposable {
 
     var preferredFocusedComponent: JComponent? = null
@@ -125,14 +129,25 @@ class NotebookEditorPanel(
                 is CodeCell -> {
                     markdownComponents.remove(cell.id)
                     val view = mutableCodeCellViews.getOrPut(cell.id) {
-                        CodeCellView(project, cell, onRun = onRunCell, onSourceChanged = onSourceChanged)
-                            .also { Disposer.register(this, it) }
+                        CodeCellView(
+                            project,
+                            cell,
+                            onRun = onRunCell,
+                            onSourceChanged = onSourceChanged,
+                            onDelete = onDeleteCell,
+                            onMove = onMoveCell,
+                        ).also { Disposer.register(this, it) }
                     }
                     view.component
                 }
 
-                is MarkdownCell -> markdownComponents.getOrPut(cell.id) { MarkdownCellView(cell).component }
-                is RawCell -> markdownComponents.getOrPut(cell.id) { MarkdownCellView(cell).component }
+                is MarkdownCell -> markdownComponents.getOrPut(cell.id) {
+                    MarkdownCellView(cell, onDelete = onDeleteCell, onMove = onMoveCell).component
+                }
+
+                is RawCell -> markdownComponents.getOrPut(cell.id) {
+                    MarkdownCellView(cell, onDelete = onDeleteCell, onMove = onMoveCell).component
+                }
             }
             cellComponent.alignmentX = LEFT_ALIGNMENT
             cellComponent.maximumSize = Dimension(Int.MAX_VALUE, cellComponent.preferredSize.height)
